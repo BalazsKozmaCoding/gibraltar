@@ -1,0 +1,1320 @@
+#!/usr/bin/env bash
+# sysaudit: every change to this machine outside a repo is a numbered, replayable changeset.
+#
+#   (also callable as gib or gibraltar: three names, one program)
+#
+#   sysaudit                  status (same as: sysaudit status)
+#   sysaudit status           every changeset: applied / reverted / pending on this host, and whether its
+#                              files still match what was applied (CHECK column)
+#   sysaudit apply <id>       apply a changeset (runs its up.sh), record it in the journal
+#   sysaudit undo <id>        undo the newest applied changeset (runs its down.sh) - a NEW journal entry.
+#                              Changesets stack up in the order they were applied: undo changes only the
+#                              top, so the history keeps the order things happened in. An older changeset
+#                              is refused: take it back with revert (or rewind)
+#   sysaudit revert <id> "<why>" [--overlap-ok]
+#                              take back an older applied changeset with a new changeset on top (reverts= in
+#                              its step.conf): applying it runs <id>'s down.sh, undoing it <id>'s
+#                              up.sh. <id> stays in the history, shown as reverted -> <new id>.
+#                              Refused while an applied changeset builds on <id>; stopped when a later
+#                              changeset's touches= names the same file or folder, until --overlap-ok
+#                              says <id>'s down.sh takes back only its own change
+#   sysaudit rewind <id>      undo every changeset applied on this host after <id> was (the order they
+#                              ran in, not their numbers), newest first, so the machine is back
+#                              where it was right after <id>; lists them and asks first
+#                              (--yes skips the question, e.g. for an agent that showed you the list)
+#   sysaudit mark <id> up|down [note]
+#                              record a changeset as done without running it (GUI-made or backfilled)
+#   sysaudit new <name> [--supersedes <id>]
+#                              create the next numbered changeset folder from a template (journaled:
+#                              records which session wrote the changeset). --supersedes: the new changeset
+#                              changes the applied changeset <id> (supersedes= in step.conf): it builds
+#                              on <id>, and its down.sh goes back to what <id> left
+#   sysaudit amend <id> <why> reopen the newest applied changeset for editing (journaled with the
+#                              reason); the next `apply` re-runs up.sh and records the new contents.
+#                              An older applied changeset is refused: change it with new --supersedes
+#   sysaudit adopt <id> [note] take over a draft another Claude session started (after the user
+#                              agreed); the guard keeps other sessions out of a session's draft
+#   sysaudit seal [<id>]      record the current contents of a changeset (default: every applied changeset
+#                              that has no recorded contents yet, e.g. from an older journal)
+#   sysaudit replay           apply every changeset that is in effect per the journal but not on this
+#                              host (new machine / reinstall), in the order they took effect
+#   sysaudit log [n]          last n journal entries (default 20)
+#   sysaudit recent [days]    what changed in the last days (default 2), newest first
+#   sysaudit find <words>     changesets whose title, why, touches, README or notes mention all the words
+#   sysaudit show [<id>]      one changeset: its settings, files, journal entries, and where the agent
+#                              session that made it is (transcript path, how to resume it)
+#   sysaudit history [n]      the last n changesets (default 10), newest first, across day folders:
+#                              date, changeset, state, check, title
+#   sysaudit path [<id>]      print a changeset's folder
+#   sysaudit open [<id>]      open a changeset's folder in the file manager, detached (xdg-open, or the
+#                              command in $SYSAUDIT_OPEN or open= in sysaudit.conf); prints the folder
+#                              Without <id>, show, path and open take the current changeset: the newest
+#                              draft or open changeset of the calling Claude session, else the newest changeset
+#   sysaudit skills install|uninstall|status [opencode]
+#                              Claude Code skills /gib and /gibraltar: links in ~/.claude/skills.
+#                              opencode: the same as OpenCode commands, files in
+#                              ~/.config/opencode/commands that run the gib skill
+#   sysaudit changelog        regenerate the changelog (Markdown) from the journal
+#   sysaudit init [<dir>] [--no-git]
+#                              use <dir> as the data folder (changesets + journal) from now on; makes it
+#                              a git repository unless it is in one already. Without <dir> it
+#                              asks, suggesting gibraltar-records next to this tool's folder
+#                              (Enter accepts); with no terminal to ask, it stops
+#   sysaudit migrate          file changeset folders of an older layout (NNNN-name/ at the top level,
+#                              or YYYY/MM/NNNN-name/) into YYYY/YYYY-MM-DD/
+#   sysaudit where            print the data folder
+#   sysaudit rules install|uninstall|status [FILE]
+#                              the rules for coding agents (rules/sysaudit.md) as a marked block in
+#                              an instruction file; default ~/.config/agents/AGENTS.md, which each
+#                              agent's own instruction file can import or link to
+#   sysaudit guard install|uninstall|status [claude]
+#                              Claude Code adapter: rules import plus a hook that blocks system
+#                              changes made outside a changeset; config folder $CLAUDE_CONFIG_DIR, else
+#                              ~/.claude
+#   sysaudit guard install|uninstall|status opencode [PROJECT]
+#                              OpenCode adapter, per project: a plugin in
+#                              PROJECT/.opencode/plugins/ (default: the current folder) that runs the
+#                              same guard before each tool call
+#
+# A changeset is a folder YYYY/YYYY-MM-DD/NNNN-name/ in the data folder (the day it was created; older
+# data folders keep NNNN-name/ at the top level, see `migrate`). With ids=daily in sysaudit.conf,
+# new changesets are numbered per day instead: YYYY/YYYY-MM-DD/NN-name/, id YYYY-MM-DD/NN (commands
+# also take MM-DD/N; 0003 is a global id, 3 only when one changeset has that number; requires= takes
+# the full id).
+# The changeset folder has:
+#   step.conf   title, why, touches, requires (ids), supersedes (id), reversible (yes|partial|no),
+#               sudo (yes|no), manual (yes|no)
+#   up.sh       makes the change; must be safe to run twice. Runs in the changeset folder with
+#               SYSAUDIT_DATA (the data folder) and SYSAUDIT_STEP (NNNN-name) set
+#   down.sh     undoes it (not for reversible=no)
+#   README.md   details; for manual changesets the instructions to follow
+#
+# The journal (journal.tsv in the data folder) is append-only and written only by this program.
+# Each entry records the time, host, changeset, action, result, and who did it: the Claude Code session id
+# (CLAUDE_CODE_SESSION_ID) and the desktop session id (CLAUDE_CODE_HOST_SESSION_ID) when run by
+# Claude, "user" otherwise, the folder the command was run from (for an agent: its project), and a
+# hash of the changeset's files (README.md excluded). The time locates the turn in that session's
+# transcript.
+#
+# Git: when the data folder is in a git repository, every command that writes the journal commits
+# the changeset folder, the journal and the changelog (only those paths). `git=no` in sysaudit.conf
+# turns this off.
+#
+# Several sessions may run sysaudit at once: a short machine-wide lock covers only the bookkeeping
+# (journal rows, changeset numbers, commits); changeset scripts run outside it, so one session can install
+# while another applies something else. The same changeset never runs twice at once.
+set -euo pipefail
+
+TOOL="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/sysaudit/dir"
+# The steps live in a separate (usually private) data folder: $SYSAUDIT_DIR, else the path in
+# ~/.config/sysaudit/dir (written by `sysaudit init <dir>`).
+
+# Per-data-folder settings in sysaudit.conf: changelog=../my-changes.md (relative to the data
+# folder), git=no, open=dolphin (`open`), ids=daily (number new steps per day).
+conf() { [ -n "$SYS" ] && [ -f "$SYS/sysaudit.conf" ] && sed -n "s/^$1=//p" "$SYS/sysaudit.conf" | tail -1; return 0; }
+set_dir() { # point SYS, JOURNAL and CHANGELOG at a data folder
+  SYS="$1"; JOURNAL="$SYS/journal.tsv"; CHANGELOG="$SYS/CHANGELOG.md"
+  IDX_OK=0; JC_OK=0   # the step index and journal cache (below) belong to the old folder
+  local cl; cl="$(conf changelog)"
+  [ -n "$cl" ] && CHANGELOG="$(cd "$SYS" && realpath -m "$cl")"
+  return 0
+}
+SYS=""; set_dir "${SYSAUDIT_DIR:-}"
+[ -z "$SYS" ] && [ -s "$CONFIG" ] && set_dir "$(cat "$CONFIG")"
+HOST="$(hostname)"
+CALLER_DIR="$PWD"
+HEADER=$'time\thost\tstep\taction\tresult\tby\tsession\tdesktop_session\tnote\tcwd\thash'
+
+# Journal rows without the header, tab -> unit separator: bash `read` treats tab as whitespace and
+# would merge an empty column (e.g. no note) into the next one.
+journal_rows() { tail -n +2 "$JOURNAL" | tr '\t' '\037'; }
+
+die() { echo "sysaudit: $*" >&2; exit 1; }
+warn() { echo "sysaudit: warning: $*" >&2; }
+
+journal_init() {
+  if [ ! -s "$JOURNAL" ]; then printf '%s\n' "$HEADER" > "$JOURNAL"; return; fi
+  # Older journals: extend the header with the columns added since (old rows simply leave them
+  # empty). cwd came first, then hash.
+  local h; h="$(head -1 "$JOURNAL")"
+  case "$h" in *$'\tcwd'*) ;; *) sed -i '1s/$/\tcwd/' "$JOURNAL" ;; esac
+  case "$h" in *$'\thash'*) ;; *) sed -i '1s/$/\thash/' "$JOURNAL" ;; esac
+  journal_load
+}
+
+# Layout: a step folder is YYYY/YYYY-MM-DD/NNNN-name/ in the data folder, grouped by the day the
+# step was created (its first journal entry), so it never moves later: the year keeps the top level
+# short, the day folder carries the full date. The step's name (NNNN-name) is what the journal
+# records and what every command takes; the folders above it only file it. Older layouts
+# (NNNN-name/ at the top level, YYYY/MM/NNNN-name/) are read too, and `sysaudit migrate` refiles
+# them.
+DAY_GLOB='[0-9][0-9][0-9][0-9]/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+MONTH_GLOB='[0-9][0-9][0-9][0-9]/[0-9][0-9]'   # YYYY/MM/NNNN-name/: read, `migrate` refiles it
+is_day() { [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; }
+
+# Step ids come in two kinds, and one data folder may hold both:
+#   global (the default): NNNN-name, numbered across all days, e.g. 0052-night-light
+#   daily (ids=daily in sysaudit.conf): YYYY-MM-DD/NN-name, numbered from 01 each day; the day is
+#     part of the id, e.g. 2026-04-21/01-foo in folder 2026/2026-04-21/01-foo/
+# Steps made before switching to daily keep their global ids. A daily step is named with its day:
+# 2026-04-21/1 or 04-21/1 (in requires=, always in full: 2026-04-21/01). A 4-digit number (0003)
+# is always a global id; a short one (3) only resolves when exactly one step, global or daily, has
+# that number, so `apply 1` meant for today's 01 never runs the old global 0001.
+is_daily() { [[ "$1" == */* ]]; }
+# Short id for messages: 0052, or 2026-04-21/01.
+sid() { if is_daily "$1"; then local b="${1#*/}"; echo "${1%%/*}/${b%%-*}"; else echo "${1%%-*}"; fi; }
+
+# Step folders as "name<TAB>path", in step order: global steps by number (dated and flat ones
+# together), then daily steps by day and number.
+# The folders are listed once per command (index_build) and kept in STEP_LIST and STEP_P (name ->
+# folder); every lookup after that is in memory. Commands that add or move folders rebuild it.
+declare -A STEP_P=() SID_N=() DPART=()   # name -> folder; short id -> name; daily name parts
+STEP_LIST="" IDX_OK=0
+index_build() {
+  local d b day rel rank name path k
+  declare -A rk=()
+  STEP_P=(); SID_N=(); DPART=()
+  STEP_LIST="$(
+    {
+      for d in "$SYS"/$DAY_GLOB/[0-9][0-9][0-9][0-9]*-*/ "$SYS"/$MONTH_GLOB/[0-9][0-9][0-9][0-9]*-*/ \
+               "$SYS"/[0-9][0-9][0-9][0-9]*-*/; do
+        [ -d "$d" ] || continue
+        d="${d%/}"; b="${d##*/}"; is_day "$b" && continue
+        printf '0000-00-00/%08d\t%s\t%s\n' "$((10#${b%%-*}))" "$b" "$d"
+      done
+      for d in "$SYS"/$DAY_GLOB/[0-9][0-9]-*/ "$SYS"/$DAY_GLOB/[0-9][0-9][0-9]-*/; do
+        [ -d "$d" ] || continue
+        d="${d%/}"; b="${d##*/}"; day="${d%/*}"; day="${day##*/}"
+        printf '%s/%08d\t%s\t%s\n' "$day" "$((10#${b%%-*}))" "$day/$b" "$d"
+      done
+    } | LC_ALL=C sort -t$'\t' -k1,1 -k2,2 | cut -f2-
+  )"
+  # A global step found in more than one layout: the same folder step_path always picked
+  # (YYYY/YYYY-MM-DD first, then YYYY/MM, then the top level).
+  while IFS=$'\t' read -r name path; do
+    [ -n "$name" ] || continue
+    rel="${path#"$SYS"/}"
+    if [[ "$rel" =~ ^[0-9]{4}/[0-9]{4}-[0-9]{2}-[0-9]{2}/ ]]; then rank=0
+    elif [[ "$rel" =~ ^[0-9]{4}/[0-9]{2}/ ]]; then rank=1; else rank=2; fi
+    if [ -z "${rk[$name]:-}" ] || [ "$rank" -lt "${rk[$name]}" ]; then STEP_P[$name]="$path"; rk[$name]=$rank; fi
+    # Short ids (0052, 2026-04-21/01) for resolve's quick path; "" marks one that fits several.
+    if is_daily "$name"; then b="${name#*/}"; k="${name%%/*}/${b%%-*}"; DPART[${b#*-}]=1
+    else k="${name%%-*}"; DPART[${name#*-}]=1; fi
+    if [ -z "${SID_N[$k]+x}" ] || [ "${SID_N[$k]}" = "$name" ]; then SID_N[$k]="$name"; else SID_N[$k]=""; fi
+  done <<<"$STEP_LIST"
+  IDX_OK=1
+}
+
+step_dirs() {
+  [ "$IDX_OK" = 1 ] || index_build
+  [ -z "$STEP_LIST" ] || printf '%s\n' "$STEP_LIST"
+  return 0
+}
+
+steps() { step_dirs | cut -f1; }
+
+# Folder of a step by its name. If it does not exist (yet): where `new` puts it.
+step_path() {
+  [ "$IDX_OK" = 1 ] && [ -n "${STEP_P[$1]:-}" ] && { echo "${STEP_P[$1]}"; return 0; }
+  if is_daily "$1"; then echo "$SYS/${1:0:4}/$1"; return 0; fi
+  local d
+  for d in "$SYS"/$DAY_GLOB/"$1" "$SYS"/$MONTH_GLOB/"$1" "$SYS/$1"; do
+    [ -d "$d" ] && { echo "$d"; return 0; }
+  done
+  echo "$SYS/$(date +%Y/%F)/$1"
+}
+
+# Resolve an id to the step's name. Global: "0003", "0003-name". Daily: "2026-04-21/1",
+# "04-21/01", "2026-04-21/01-name". Either: "3" (see above), the full name, or "name" alone.
+# Several matches (3 as 0003 and a daily 03, the same name on two days, 04-21/1 in two years) are
+# an error that lists them.
+resolve() {
+  local q="$1" name path hits=() yr="" day="" num="" rest="" d b short="" k
+  if [ "$IDX_OK" = 1 ]; then   # quick paths, same answers as the search below
+    [ -n "${STEP_P[$q]:-}" ] && { echo "$q"; return; }                       # a full name
+    if [[ "$q" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2})/([0-9]+)$ ]]; then             # a daily id in full
+      k="${BASH_REMATCH[1]}/$(printf '%02d' "$((10#${BASH_REMATCH[2]}))")"
+      [ -n "${SID_N[$k]:-}" ] && { echo "${SID_N[$k]}"; return; }
+    elif [[ "$q" =~ ^[0-9]{4}$ ]] && [ -z "${DPART[$q]:-}" ]; then           # a global number
+      [ -n "${SID_N[$q]:-}" ] && { echo "${SID_N[$q]}"; return; }
+    fi
+  fi
+  if [[ "$q" =~ ^[0-9]+$ ]]; then
+    [ ${#q} -lt 4 ] && short="$(printf '%02d' "$((10#$q))")"
+    q="$(printf '%04d' "$((10#$q))")"
+  fi
+  if [[ "$q" =~ ^(([0-9]{4})-)?([0-9]{2}-[0-9]{2})/([0-9]+)(-.+)?$ ]]; then
+    yr="${BASH_REMATCH[2]}" day="${BASH_REMATCH[3]}" rest="${BASH_REMATCH[5]}"
+    num="$(printf '%02d' "$((10#${BASH_REMATCH[4]}))")"
+  fi
+  while IFS=$'\t' read -r name path; do
+    [ "$name" = "$q" ] && { echo "$name"; return; }
+    if is_daily "$name"; then
+      d="${name%%/*}" b="${name#*/}"
+      if [ -n "$num" ]; then
+        [ "${d#*-}" = "$day" ] && { [ -z "$yr" ] || [ "${d%%-*}" = "$yr" ]; } && [ "${b%%-*}" = "$num" ] \
+          && { [ -z "$rest" ] || [ "-${b#*-}" = "$rest" ]; } && hits+=("$name")
+      elif [ "${b#*-}" = "$q" ] || { [ -n "$short" ] && [ "${b%%-*}" = "$short" ]; }; then hits+=("$name"); fi
+    elif [ "${name%%-*}" = "$q" ] || [ "${name#*-}" = "$q" ]; then hits+=("$name"); fi
+  done < <(step_dirs)
+  [ ${#hits[@]} -eq 1 ] && { echo "${hits[0]}"; return; }
+  [ ${#hits[@]} -gt 1 ] && die "$1 matches several changesets: ${hits[*]} (give the full id, e.g. $(sid "${hits[0]}"))"
+  die "no such changeset: $1"
+}
+
+load() {
+  title="" why="" touches="" requires="" supersedes="" reverts="" reversible="yes" sudo="no" manual="no"
+  local p="${STEP_P[$1]:-}"; [ "$IDX_OK" = 1 ] && [ -n "$p" ] || p="$(step_path "$1")"
+  # shellcheck disable=SC1090
+  source "$p/step.conf"
+  # What the step builds on: requires=, the step it supersedes (it changes what that one did) and
+  # the step it reverts (it takes that one back, on top of the stack).
+  deps="$requires${supersedes:+ $supersedes}${reverts:+ $reverts}"
+}
+
+# Run a step's script in its folder. SYSAUDIT_DATA tells it the data folder (a step folder is no
+# longer directly inside it, so `cd ..` does not find it).
+run_script() { # step script
+  local p; p="$(step_path "$1")"
+  (cd "$p" && SYSAUDIT_DATA="$SYS" SYSAUDIT_STEP="$1" bash "./$2" 9>&- 8>&-)
+}
+
+# The journal, read once: one awk pass gives, for every step, what state, facts and
+# amended_since_up below would each compute with a pass of their own. Reloaded after every journal
+# write of this command (record) and whenever the lock is taken (another session may have written
+# in between), so checks made under the lock see the current journal.
+# J_POS: for a step applied on this host, the journal row of the up that started its current applied
+# period (an up while already applied, after amend, does not move it). Steps are "later" than
+# others by this position: the order they really ran in here, not their numbers.
+declare -A J_ST=() J_FACTS=() J_AM=() J_POS=()
+JC_OK=0
+journal_load() {
+  J_ST=(); J_FACTS=(); J_AM=(); J_POS=(); JC_OK=0
+  [ -s "$JOURNAL" ] || return 0
+  local s st ev la lr h am pos
+  while IFS=$'\x1f' read -r s st ev la lr h am pos; do
+    J_ST[$s]="$st"; J_FACTS[$s]="$ev"$'\x1f'"$la"$'\x1f'"$lr"$'\x1f'"$h"; J_AM[$s]="$am"
+    [ "$st" = up ] && J_POS[$s]="$pos"
+  done < <(awk -F'\t' -v hh="$HOST" 'NR>1 { s=$3; seen[s]=1; okr=($5=="ok" || $5=="marked")
+      if (($4=="up" || $4=="down") && okr && $2==hh) { if ($4=="up" && st[s]!="up") pos[s]=NR; st[s]=$4 }
+      la[s]=$4; lr[s]=$5
+      if ($4=="up" && okr) ev[s]=1
+      if ($11!="") h[s]=$11
+      if ($4=="amend") am[s]=NR
+      if ($4=="seal" && $5=="ok") am[s]=0
+      if ($4=="up" && $2==hh && okr) up[s]=NR }
+    END { for (s in seen) printf "%s\037%s\037%d\037%s\037%s\037%s\037%d\037%d\n", s, st[s], ev[s], la[s], lr[s], h[s], (am[s] > up[s]), pos[s] }' "$JOURNAL")
+  JC_OK=1
+}
+
+# The step applied on this host just before <step> ("" if none): `rewind` to it undoes <step> and
+# everything applied after it.
+applied_before() {
+  local s p="${J_POS[$1]:-0}" best="" bp=0
+  for s in "${!J_POS[@]}"; do
+    [ "${J_POS[$s]}" -lt "$p" ] && [ "${J_POS[$s]}" -gt "$bp" ] && { best="$s"; bp="${J_POS[$s]}"; }
+  done
+  echo "$best"
+}
+
+# Steps whose supersedes= (or, with "reverts", reverts=) names <step>, one per line, in step order.
+superseded_by() { # step [supersedes|reverts]
+  local s r field="${2:-supersedes}"
+  while read -r s; do
+    load "$s"; [ -n "${!field}" ] || continue
+    for r in ${!field}; do [ "$(resolve "$r" 2>/dev/null)" = "$1" ] && { echo "$s"; break; }; done
+  done < <(steps)
+}
+
+# For every step <new> applied on this host: SUP_BY[old]=new when its supersedes= names <old>, and
+# REV_BY[old]=new when its reverts= does. status and history show <old> as superseded or reverted
+# (its own up is still in the journal; <new>, on top, changed or took back what it did).
+declare -A SUP_BY=() REV_BY=()
+sup_map() {
+  SUP_BY=(); REV_BY=()
+  local s r
+  while read -r s; do
+    [ "${J_ST[$s]:-}" = up ] || continue
+    load "$s"; [ -n "$supersedes$reverts" ] || continue
+    for r in $supersedes; do r="$(resolve "$r" 2>/dev/null)" && [ -n "$r" ] && SUP_BY[$r]="$s"; done
+    for r in $reverts; do r="$(resolve "$r" 2>/dev/null)" && [ -n "$r" ] && REV_BY[$r]="$s"; done
+  done < <(steps)
+}
+
+# STATE column (sets ST, title gets " -> <new>" for a superseded or reverted step): applied |
+# superseded | reverted | pending, with * for a manual step. Call after load.
+state_v() {
+  case "${J_ST[$1]:-}" in
+    up) if [ -n "${REV_BY[$1]:-}" ]; then ST=reverted; title="$title -> $(sid "${REV_BY[$1]}")"
+        elif [ -n "${SUP_BY[$1]:-}" ]; then ST=superseded; title="$title -> $(sid "${SUP_BY[$1]}")"; else ST=applied; fi ;;
+    down) ST=reverted ;; *) ST=pending ;;
+  esac
+  [ "$manual" = yes ] && ST="$ST*"
+  return 0
+}
+
+# How to take back <step> together with what was applied after it.
+rewind_hint() {
+  local prev n; prev="$(applied_before "$1")"; n="$(applied_after "$1" | wc -l)"
+  if [ -n "$prev" ]; then
+    echo "To go back to before $1 (it and the $n changesets applied after it, newest first): sysaudit rewind $(sid "$prev")"
+  else
+    echo "$1 is the first changeset applied on $HOST: undo the later ones first, newest first (sysaudit status)"
+  fi
+}
+
+# Paths named in step.conf touches= lines, as "step<TAB>path": words that start with ~ or /, without
+# what is in parentheses and without trailing punctuation; $HOME/... is written ~/... . touches= is
+# free text, so this is a heuristic: it finds the same file or folder named in two steps.
+touched_paths() { # step...
+  local s files=()
+  for s in "$@"; do [ -n "${STEP_P[$s]:-}" ] && files+=("$s"$'\t'"${STEP_P[$s]}/step.conf"); done
+  [ ${#files[@]} -gt 0 ] || return 0
+  printf '%s\n' "${files[@]}" | awk -F'\t' -v home="$HOME" '
+    { step = $1; f = $2; line = ""
+      while ((getline l < f) > 0) if (l ~ /^touches=/) line = l
+      close(f)
+      sub(/^touches="?/, "", line); sub(/"[^"]*$/, "", line)
+      while (gsub(/\([^()]*\)/, " ", line)) ;
+      n = split(line, w, /[ \t,;()]+/)
+      for (i = 1; i <= n; i++) {
+        t = w[i]
+        if (index(t, home "/") == 1) t = "~" substr(t, length(home) + 1)
+        if (t !~ /^[~\/]/) continue
+        sub(/[,;:.\]]+$/, "", t); sub(/\/+$/, "", t)
+        if (length(t) > 2 && !seen[step SUBSEP t]++) print step "\t" t
+      } }'
+}
+
+# Later steps whose touches= names a path of <step>'s (the same, or one inside the other):
+# "later<TAB>path" lines.
+overlapping() { # step later...
+  local step="$1"; shift
+  [ $# -gt 0 ] || return 0
+  touched_paths "$step" "$@" | awk -F'\t' -v me="$step" '
+    $1 == me { mine[$2] = 1; next }
+    { for (p in mine) if ($2 == p || index($2, p "/") == 1 || index(p, $2 "/") == 1) { print $1 "\t" $2; break } }'
+}
+
+# Steps applied on this host after <step> was (all applied ones if <step> is not applied), newest
+# first, one per line.
+applied_after() {
+  local s p="${J_POS[$1]:-0}"
+  for s in "${!J_POS[@]}"; do [ "${J_POS[$s]}" -gt "$p" ] && printf '%s\t%s\n' "${J_POS[$s]}" "$s"; done \
+    | sort -rn | cut -f2
+  return 0
+}
+
+# Last successful action (up/down) for a step on a host ("" if none). Host "*" = any host.
+state() {
+  local step="$1" host="${2:-$HOST}"
+  if [ "$JC_OK" = 1 ] && [ "$host" = "$HOST" ]; then echo "${J_ST[$step]:-}"; return 0; fi
+  awk -F'\t' -v s="$step" -v h="$host" 'NR>1 && $3==s && (h=="*" || $2==h) && ($4=="up"||$4=="down") && ($5=="ok"||$5=="marked") {a=$4} END{print a}' "$JOURNAL"
+}
+
+# Hash of a step's files, README.md excluded (the README stays free to edit). 16 hex digits.
+step_hash() {
+  local p; p="$(step_path "$1")"
+  [ -d "$p" ] || return 0
+  [ "$H_OK" = 1 ] && [ -n "${H_NOW[$1]:-}" ] && { echo "${H_NOW[$1]}"; return 0; }
+  (cd "$p" && find . -type f ! -path ./README.md -print0 | LC_ALL=C sort -z | xargs -0r sha256sum | sha256sum | cut -c1-16)
+}
+
+# step_hash of every step at once, for the commands that show every step's CHECK (status,
+# history): one find and one sha256sum over all files instead of a pipeline per step. Gives the
+# same hash as step_hash (the per-file lines "<sum>  ./<file>" in C order, hashed). Only for
+# read-only commands: the values are not refreshed if a step's files change later in the command.
+declare -A H_NOW=()
+H_OK=0
+hash_all() {
+  H_NOW=(); H_OK=0
+  local name path i=0 tmp sum f
+  declare -A num=() byn=()   # step folder (relative) -> number; number -> step name
+  while IFS=$'\t' read -r name path; do
+    [ -n "$name" ] && [ "${STEP_P[$name]:-}" = "$path" ] || continue
+    i=$((i+1)); num[${path#"$SYS"/}]=$i; byn[$i]="$name"
+  done <<<"$STEP_LIST"
+  [ "$i" -gt 0 ] || { H_OK=1; return 0; }
+  # Each step's lines "<sum>  ./<file>" (C order, README.md left out) go to a file of their own,
+  # named by the step's number; then one sha256sum hashes all those files.
+  tmp="$(mktemp -d "$RUNDIR/sysaudit-hash.XXXXXX")"
+  for ((f = 1; f <= i; f++)); do : > "$tmp/$f"; done
+  (cd "$SYS" && printf '%s\0' "${!num[@]}" | xargs -0r sh -c 'find "$@" -type f -print0' sh | xargs -0r sha256sum) \
+    | awk -v map="$(for f in "${!num[@]}"; do printf '%s\t%s\n' "$f" "${num[$f]}"; done)" '
+        BEGIN { n = split(map, m, "\n"); for (i = 1; i <= n; i++) { split(m[i], kv, "\t"); if (kv[1] != "") d[kv[1]] = kv[2] } }
+        { esc = (substr($0, 1, 1) == "\\"); sum = substr($0, 1 + esc, 64); f = substr($0, 67 + esc)
+          p = f; while (p ~ /\//) { sub(/\/[^\/]*$/, "", p); if (p in d) break }
+          if (!(p in d)) next
+          r = "./" substr(f, length(p) + 2)
+          if (r == "./README.md") next
+          printf "%s\t%s\t%s%s  %s\n", d[p], r, (esc ? "\\" : ""), sum, r }' \
+    | LC_ALL=C sort -t$'\t' -k1,1n -k2,2 \
+    | awk -F'\t' -v dir="$tmp" '{ k = $1; l = $0; sub(/^[^\t]*\t[^\t]*\t/, "", l)
+        if (k != last) { if (last != "") close(dir "/" last); last = k }
+        print l > (dir "/" k) }'
+  while read -r sum f; do H_NOW[${byn[${f##*/}]}]="${sum:0:16}"; done < <(cd "$tmp" && sha256sum -- *)
+  rm -rf "$tmp"
+  H_OK=1
+}
+
+# Facts about a step from the journal, any host: ever applied (0/1), last action, last result,
+# last recorded hash. One line, separated by \037 (a tab would let `read` merge empty fields).
+facts() {
+  if [ "$JC_OK" = 1 ]; then
+    if [ -n "${J_FACTS[$1]+x}" ]; then printf '%s\n' "${J_FACTS[$1]}"; else printf '0\037\037\037\n'; fi
+    return 0
+  fi
+  awk -F'\t' -v s="$1" 'NR>1 && $3==s {la=$4; lr=$5; if ($4=="up" && ($5=="ok"||$5=="marked")) ev=1; if ($11!="") h=$11}
+    END {printf "%d\037%s\037%s\037%s\n", ev, la, lr, h}' "$JOURNAL"
+}
+
+# Was the step amended after its last successful up on this host, and not sealed since? (Then
+# `apply` runs up.sh again, until an up succeeds.)
+amended_since_up() {
+  if [ "$JC_OK" = 1 ]; then [ "${J_AM[$1]:-0}" = 1 ]; return; fi
+  awk -F'\t' -v s="$1" -v h="$HOST" 'NR>1 && $3==s {
+      if ($4=="amend") am=NR
+      if ($4=="seal" && $5=="ok") am=0   # sealed: the new contents are recorded without a run
+      if ($4=="up" && $2==h && ($5=="ok"||$5=="marked")) up=NR }
+    END { exit !(am > up) }' "$JOURNAL"
+}
+
+# Is a step open for editing? Yes while it was never applied (a draft), after `amend`, and after a
+# failed apply or undo (so the script can be fixed). The Claude Code guard uses the same rule.
+# Prints: draft | open | locked
+lock_state() { lock_state_v "$1"; echo "$LS"; }
+lock_state_v() { # sets LS, without a subshell
+  local ev la lr h
+  if [ "$JC_OK" = 1 ]; then IFS=$'\x1f' read -r ev la lr h <<<"${J_FACTS[$1]:-0}"
+  else IFS=$'\x1f' read -r ev la lr h < <(facts "$1"); fi
+  if [ "${ev:-0}" = 0 ]; then LS=draft
+  elif [ "$la" = amend ] || [ "$lr" = fail ]; then LS=open
+  else LS=locked; fi
+}
+
+# CHECK column: draft | open | ok | CHANGED | - (no recorded contents yet: `sysaudit seal`)
+check() { check_v "$1"; echo "$CHK"; }
+check_v() { # sets CHK
+  lock_state_v "$1"
+  [ "$LS" = locked ] || { CHK="$LS"; return 0; }
+  local ev la lr h
+  if [ "$JC_OK" = 1 ]; then IFS=$'\x1f' read -r ev la lr h <<<"${J_FACTS[$1]:-0}"
+  else IFS=$'\x1f' read -r ev la lr h < <(facts "$1"); fi
+  if [ -z "$h" ]; then CHK="-"
+  elif [ "$H_OK" = 1 ] && [ -n "${H_NOW[$1]:-}" ]; then { [ "$h" = "${H_NOW[$1]}" ] && CHK=ok; } || CHK=CHANGED
+  elif [ "$h" = "$(step_hash "$1")" ]; then CHK=ok
+  else CHK=CHANGED; fi
+}
+
+who() {
+  if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
+    printf 'claude\t%s\t%s' "$CLAUDE_CODE_SESSION_ID" "${CLAUDE_CODE_HOST_SESSION_ID:--}"
+  else
+    printf 'user\t-\t-'
+  fi
+}
+
+record() { # step action result note
+  journal_init
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%F_%T)" "$HOST" "$1" "$2" "$3" "$(who)" "${4:-}" "$CALLER_DIR" "$(step_hash "$1")" >> "$JOURNAL"
+  journal_load
+}
+
+# --- git: commit what the tool just wrote (step folder, journal, changelog), nothing else -------
+git_on() { [ "$(conf git)" != no ] && git -C "$SYS" rev-parse --is-inside-work-tree >/dev/null 2>&1; }
+
+commit_body() {
+  if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
+    echo "by: claude session $CLAUDE_CODE_SESSION_ID (desktop ${CLAUDE_CODE_HOST_SESSION_ID:--})"
+  else
+    echo "by: user"
+  fi
+  printf 'host: %s\nfrom: %s\n' "$HOST" "$CALLER_DIR"
+}
+
+commit() { # subject [step]
+  git_on || return 0
+  local top; top="$(git -C "$SYS" rev-parse --show-toplevel)"
+  local paths=("$JOURNAL") p
+  [ -n "${2:-}" ] && paths+=("$(step_path "$2")")
+  [[ "$(realpath -m "$CHANGELOG")" == "$top"/* ]] && [ -f "$CHANGELOG" ] && paths+=("$CHANGELOG")
+  local body; body="$(commit_body)"
+  {
+    git -C "$SYS" add -A -- "${paths[@]}" &&
+    if git -C "$SYS" diff --cached --quiet -- "${paths[@]}"; then :; else
+      git -C "$SYS" commit -q -m "sysaudit: $1" -m "$body" -- "${paths[@]}"
+    fi
+  } || warn "git commit failed in $top (the journal entry is written; commit it by hand)"
+  return 0
+}
+
+# Locks. One short, machine-wide lock for the bookkeeping (journal rows, step numbers, commits),
+# taken twice by apply/undo: for the checks before the script and for the record after it. The
+# script itself runs unlocked, so sessions don't wait for each other's installs. A per-step lock,
+# held for the whole apply/undo, keeps the same step from running twice at once.
+RUNDIR="${XDG_RUNTIME_DIR:-/tmp}"
+lock() { # [step]
+  exec 9>"$RUNDIR/sysaudit.lock"
+  flock -w 60 9 || die "the sysaudit lock has been busy for a minute ($RUNDIR/sysaudit.lock)"
+  follow_dir "${1:-}"
+  journal_load   # another session may have written the journal since this command read it
+}
+unlock() { flock -u 9 2>/dev/null || true; }
+step_lockfile() { echo "$RUNDIR/sysaudit-step-$(printf %s "$(realpath -m "$SYS")/$1" | sha256sum | cut -c1-12).lock"; }
+step_lock() { exec 8>"$(step_lockfile "$1")"; flock -n 8 || die "$1 is being applied or undone by another sysaudit command right now"; }
+step_busy() { ( exec 7>"$(step_lockfile "$1")"; ! flock -n 7 ); }
+
+# The data folder may have moved while this command waited or ran (another session switched the
+# setting): follow it, unless SYSAUDIT_DIR was given explicitly.
+follow_dir() { # [step]
+  [ -z "${SYSAUDIT_DIR:-}" ] && [ -s "$CONFIG" ] || return 0
+  local now; now="$(cat "$CONFIG")"
+  [ "$(realpath -m "$now")" = "$(realpath -m "$SYS")" ] && return 0
+  if [ -n "${1:-}" ] && [ ! -d "$(SYS="$now" step_path "$1")" ]; then
+    warn "the data folder setting now points at $now, which has no $1; recording in $SYS"
+    return 0
+  fi
+  warn "the data folder moved to $now while this command ran; recording there"
+  set_dir "$now"; index_build
+}
+
+check_sudo() {
+  [ "$sudo" = yes ] || return 0
+  if ! sudo -n true 2>/dev/null && [ ! -t 0 ]; then
+    die "changeset $1 needs sudo and there is no terminal to ask for the password.
+Run it yourself in a terminal:  sysaudit $2 $(sid "$1")"
+  fi
+}
+
+cmd_up() {
+  local irreversible_ok=no
+  [ "${2:-}" = "--irreversible" ] && irreversible_ok=yes
+  local step; step="$(resolve "$1")"
+  step_lock "$step"; lock "$step"; load "$step"; journal_init
+  local ev la lr h; IFS=$'\x1f' read -r ev la lr h < <(facts "$step")
+  # Already applied: nothing to do, unless it was reopened with `amend` after its last successful
+  # up on this host (then up.sh runs again, also after a failed attempt at that).
+  if [ "$(state "$step")" = up ] && ! amended_since_up "$step"; then echo "$step: already applied on $HOST"; return 0; fi
+  local r
+  for r in $deps; do
+    [[ "$r" == */* && ! "$r" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}/ ]] \
+      && die "$step: requires=/supersedes=\"$r\": write a daily id in full, with the year (YYYY-MM-DD/NN)"
+    r="$(resolve "$r")"
+    [ "$(state "$r")" = up ] || die "$step requires $r, which is not applied on $HOST (sysaudit apply $(sid "$r"))"
+  done
+  if [ "$reversible" = no ] && [ "$irreversible_ok" != yes ]; then
+    die "$step is IRREVERSIBLE (no undo). If you really mean it: sysaudit apply $(sid "$step") --irreversible"
+  fi
+  if [ "$manual" = yes ]; then
+    echo "$step is a manual changeset: follow $(step_path "$step")/README.md, then record it with:"
+    echo "  sysaudit mark $(sid "$step") up"
+    exit 2
+  fi
+  check_sudo "$step" up
+  unlock
+  echo "== $step: up ($title)"
+  local ok=yes
+  # A revert step runs the down.sh of the step it reverts, in that step's folder and under its name.
+  if [ -n "$reverts" ]; then run_script "$(resolve "$reverts")" down.sh || ok=no
+  else run_script "$step" up.sh || ok=no; fi
+  lock "$step"
+  for r in $deps; do
+    r="$(resolve "$r")"; [ "$(state "$r")" = up ] || warn "$r was undone while $step ran"
+  done
+  if [ "$ok" = yes ]; then
+    record "$step" up ok
+    cmd_changelog >/dev/null; commit "apply $step" "$step"; unlock
+    echo "== $step: applied"
+  else
+    record "$step" up fail
+    cmd_changelog >/dev/null; commit "apply $step FAILED" "$step"; unlock
+    die "$step: up.sh failed (recorded as fail; nothing marked applied)"
+  fi
+}
+
+# Undo changes only the top of the stack: the newest step applied on this host. An older step stays
+# where it is in the history; it is taken back by a revert step on top (cmd_revert), or together
+# with everything after it (cmd_rewind), so the order of the steps stays the order things happened.
+cmd_down() {
+  local step; step="$(resolve "$1")"
+  [ "${2:-}" = --overlap-ok ] && die "undo takes only the newest changeset and has no --overlap-ok: for an older changeset, sysaudit revert $(sid "$step") \"<why>\" --overlap-ok"
+  [ -z "${2:-}" ] || die "usage: sysaudit undo <id>"
+  step_lock "$step"; lock "$step"; load "$step"; journal_init
+  [ "$(state "$step")" = up ] || die "$step is not applied on $HOST"
+  [ "$reversible" = no ] && die "$step is irreversible: there is no down.sh"
+  local later=() s
+  while read -r s; do [ -n "$s" ] && later+=("$s"); done < <(applied_after "$step")
+  if [ ${#later[@]} -gt 0 ]; then
+    die "$step is not the newest applied changeset: ${#later[@]} applied after it, the newest $(sid "${later[0]}").
+Undo takes back only the newest changeset, so the history keeps the order things happened in.
+To take back $(sid "$step") alone, put a revert changeset on top: sysaudit revert $(sid "$step") \"<why>\"
+$(rewind_hint "$step")"
+  fi
+  # Steps that require, supersede or revert this one: ones being applied right now block the undo
+  # (an applied one would have been applied after it, above). Only steps with such a line are looked
+  # at (resolve and the busy check cost a little).
+  local r hit
+  while read -r s; do
+    [ "$s" = "$step" ] && continue
+    load "$s"; [ -n "$deps" ] || continue
+    hit=no
+    for r in $deps; do [ "$(resolve "$r" 2>/dev/null)" = "$step" ] && { hit=yes; break; }; done
+    [ "$hit" = yes ] || continue
+    [ "$(state "$s")" = up ] && die "$s is applied and requires $step: undo $s first (sysaudit undo $(sid "$s"))
+$(rewind_hint "$step")"
+    step_busy "$s" && die "$s requires $step and is being applied right now: try again when it is done"
+  done < <(steps)
+  load "$step"
+  if [ "$manual" = yes ]; then
+    echo "$step is a manual changeset: undo it as described in $(step_path "$step")/README.md, then:"
+    echo "  sysaudit mark $(sid "$step") down"
+    exit 2
+  fi
+  check_sudo "$step" down
+  unlock
+  [ "$reversible" = partial ] && echo "note: $step is only partially reversible (see its README)"
+  echo "== $step: down ($title)"
+  local ok=yes
+  # Undoing a revert step puts back what the reverted step did: that step's up.sh, in its folder.
+  if [ -n "$reverts" ]; then run_script "$(resolve "$reverts")" up.sh || ok=no
+  else run_script "$step" down.sh || ok=no; fi
+  lock "$step"
+  if [ "$ok" = yes ]; then
+    record "$step" down ok
+    cmd_changelog >/dev/null; commit "undo $step" "$step"; unlock
+    echo "== $step: reverted"
+  else
+    record "$step" down fail
+    cmd_changelog >/dev/null; commit "undo $step FAILED" "$step"; unlock
+    die "$step: down.sh failed (recorded as fail; still counted as applied)"
+  fi
+}
+
+cmd_rewind() {
+  local target; target="$(resolve "$1")"; journal_init
+  local n; n="$(sid "$target")"
+  [ "$(state "$target")" = up ] || die "$target is not applied on $HOST: rewind goes back to the moment a changeset that is still applied was applied (see sysaudit status)"
+  # In the order the steps were applied on this host, not by number: what ran after <id>.
+  local s list=()
+  while read -r s; do [ -n "$s" ] && list+=("$s"); done < <(applied_after "$target")
+  [ ${#list[@]} -gt 0 ] || { echo "nothing applied after $target on $HOST"; return 0; }
+  echo "rewind to $target: these changesets will be undone, in this order:"
+  for s in "${list[@]}"; do
+    load "$s"; printf '  %-28s %s%s\n' "$s" "$title" "$( [ "$reversible" = no ] && echo '   (IRREVERSIBLE: cannot be undone)' )"
+    [ "$reversible" = no ] && die "stopping: $s cannot be undone, so the machine cannot go back to $target"
+  done
+  if [ "${2:-}" != "--yes" ]; then
+    [ -t 0 ] || die "no terminal to ask. After showing the list to the user: sysaudit rewind ${n} --yes"
+    local ans; read -r -p "continue? [y/N] " ans; [[ "$ans" =~ ^[yY] ]] || { echo "cancelled"; return 0; }
+  fi
+  for s in "${list[@]}"; do cmd_down "$s"; done
+  echo "rewind: back at $target"
+}
+
+# Take back an older applied step without touching the history below the top: a new step, on top,
+# whose apply runs that step's down.sh and whose undo runs its up.sh (reverts= in its step.conf).
+# The step it reverts stays applied in the journal and shows as "reverted -> <new id>".
+cmd_revert() {
+  local usage='usage: sysaudit revert <id> "<why>" [--overlap-ok]'
+  [ -n "${1:-}" ] || die "$usage"
+  local target; target="$(resolve "$1")"; shift
+  local overlap_ok=no rwhy="" a   # not "why": load sets that one
+  for a in "$@"; do case "$a" in --overlap-ok) overlap_ok=yes ;; -*) die "$usage" ;; *) rwhy="${rwhy:+$rwhy }$a" ;; esac; done
+  [ -n "$rwhy" ] || die "$usage"
+  lock "$target"; journal_init
+  [ "$(state "$target")" = up ] || die "$target is not applied on $HOST: there is nothing to revert"
+  local later=() s r blockers=()
+  while read -r s; do [ -n "$s" ] && later+=("$s"); done < <(applied_after "$target")
+  [ ${#later[@]} -gt 0 ] || die "$target is the newest applied changeset: take it back with sysaudit undo $(sid "$target")"
+  # Applied after it, and building on it: requires=, supersedes= or reverts= naming it.
+  for s in "${later[@]}"; do
+    load "$s"
+    for r in $deps; do [ "$(resolve "$r" 2>/dev/null)" = "$target" ] && { blockers+=("$s"); break; }; done
+  done
+  if [ ${#blockers[@]} -gt 0 ]; then
+    die "$target: applied changesets build on it (requires=, supersedes= or reverts=):
+$(printf '  %s\n' "${blockers[@]}")
+Take those back first (sysaudit undo for the newest, sysaudit revert for an older one).
+$(rewind_hint "$target")"
+  fi
+  load "$target"
+  [ "$reversible" = no ] && die "$target is irreversible: there is no down.sh to revert it with"
+  # Its down.sh runs after the steps applied since: if it puts back whole files, it would also take
+  # back their changes to the same files.
+  if [ "$overlap_ok" != yes ]; then
+    local ov; ov="$(overlapping "$target" "${later[@]}")"
+    if [ -n "$ov" ]; then
+      die "$target: changesets applied after it change the same files:
+$(printf '%s\n' "$ov" | awk -F'\t' '{ printf "  %s   %s\n", $1, $2 }')
+If $(sid "$target")'s down.sh puts back whole files, their changes would be lost too.
+$(rewind_hint "$target")
+Or, after checking that down.sh takes back only this changeset's own change: sysaudit revert $(sid "$target") \"$rwhy\" --overlap-ok"
+    fi
+  fi
+  unlock
+  local base="${target#*/}"; base="${base#*-}"
+  REVERT_OF="$target" REVERT_WHY="$rwhy"
+  cmd_new "revert-$base" >/dev/null
+  echo "$NEW_STEP: reverts $(sid "$target") ($(step_path "$NEW_STEP"))"
+  cmd_up "$NEW_STEP"
+}
+
+cmd_mark() {
+  local step; step="$(resolve "$1")"; local action="${2:-}"
+  [[ "$action" =~ ^(up|down)$ ]] || die "usage: sysaudit mark <id> up|down [note]"
+  shift 2
+  lock "$step"
+  record "$step" "$action" marked "$*"
+  cmd_changelog >/dev/null; commit "mark $step $action" "$step"
+  echo "$step: marked $action on $HOST"
+}
+
+cmd_amend() {
+  local step; step="$(resolve "$1")"; shift; local reason="$*"
+  [ -n "$reason" ] || die "usage: sysaudit amend <id> <why the applied changeset has to change>"
+  lock "$step"; journal_init
+  case "$(lock_state "$step")" in
+    draft) echo "$step was never applied: edit it freely, no amend needed"; return 0 ;;
+    open)  echo "$step is already open for editing"; return 0 ;;
+  esac
+  # Only the newest applied step changes in place. An older one is changed by a new step: its place
+  # in the order then says when the change was made, steps applied in between keep what they built
+  # on, and undoing the new step goes back to the version before. (A step not applied here now may
+  # be amended: applying it again puts it at the end.)
+  if [ "$(state "$step")" = up ]; then
+    local later n
+    later="$(applied_after "$step")"
+    if [ -n "$later" ]; then
+      n="$(printf '%s\n' "$later" | wc -l)"
+      die "$step is not the newest applied changeset: $n applied after it (newest: ${later%%$'\n'*}).
+An applied changeset changes in place only while nothing was applied after it. Make a new changeset that
+changes it instead:  sysaudit new <name> --supersedes $(sid "$step")
+Its up.sh goes from what $(sid "$step") left to the new state, its down.sh back to it; it cannot be
+applied without $(sid "$step"), and $(sid "$step") cannot be undone while it is applied."
+    fi
+  fi
+  [ "$(check "$step")" = CHANGED ] && warn "$step was changed after it was applied (recorded before this amend)"
+  record "$step" amend ok "$reason"
+  cmd_changelog >/dev/null; commit "amend $step: $reason" "$step"
+  echo "$step is open for editing. When done: sysaudit apply $(sid "$step")  (re-runs up.sh and records"
+  echo "the new contents; up.sh must be safe to run twice), or sysaudit seal $(sid "$step") to record"
+  echo "the new contents without running anything."
+}
+
+cmd_adopt() {
+  local step; step="$(resolve "$1")"; shift
+  lock "$step"; journal_init
+  [ "$(lock_state "$step")" != locked ] || die "$step is applied, not a draft; to change it: sysaudit amend $(sid "$step") <why>"
+  record "$step" adopt ok "${*:-taken over}"
+  cmd_changelog >/dev/null; commit "adopt $step" "$step"
+  echo "$step: this session now writes it (journaled)"
+}
+
+cmd_seal() {
+  lock; journal_init
+  local s ev la lr h n=0
+  if [ $# -gt 0 ]; then
+    s="$(resolve "$1")"
+    IFS=$'\x1f' read -r ev la lr h < <(facts "$s")
+    [ "$ev" = 1 ] || die "$s was never applied: nothing to seal (apply records its contents)"
+    [ "$la" = amend ] || [ -z "$h" ] || die "$s already has recorded contents; to change it: sysaudit amend $(sid "$s") <why>"
+    record "$s" seal ok "${*:2}"
+    cmd_changelog >/dev/null; commit "seal $s" "$s"
+    echo "$s: contents recorded ($(step_hash "$s"))"
+    return 0
+  fi
+  for s in $(steps); do
+    IFS=$'\x1f' read -r ev la lr h < <(facts "$s")
+    [ "$ev" = 1 ] && [ -z "$h" ] && [ "$(lock_state "$s")" = locked ] || continue
+    record "$s" seal ok "contents recorded for an older entry"; n=$((n+1))
+    echo "$s: $(step_hash "$s")"
+  done
+  if [ "$n" -gt 0 ]; then cmd_changelog >/dev/null; commit "seal $n steps (contents recorded)"; fi
+  echo "seal: $n changesets recorded"
+}
+
+cmd_status() {
+  journal_init
+  printf '%-28s %-11s %-10s %-4s %-7s %s\n' CHANGESET STATE REVERSIBLE SUDO CHECK TITLE
+  local s
+  hash_all; sup_map
+  while read -r s; do
+    load "$s"; state_v "$s"; check_v "$s"
+    printf '%-28s %-11s %-10s %-4s %-7s %s\n' "$s" "$ST" "$reversible" "$sudo" "$CHK" "$title"
+  done < <(steps)
+  echo "(host: $HOST; * = manual changeset; superseded = applied, and the changeset after -> changes what it did;"
+  echo " reverted -> = the changeset after -> took it back on top of the stack;"
+  echo " CHECK: ok = files as applied, CHANGED = edited after it was applied, open = being amended,"
+  echo " draft = never applied, - = no recorded contents (sysaudit seal))"
+}
+
+# One step.conf line (step.conf is sourced by bash): "value" when that is safe, else %q quoting.
+conf_line() { # key value
+  if [[ "$2" == *[\"\$\`\\]* ]]; then printf '%s=%q\n' "$1" "$2"; else printf '%s="%s"\n' "$1" "$2"; fi
+}
+
+cmd_new() {
+  local name="${1:-}"; [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "usage: sysaudit new <name-with-dashes> [--supersedes <id>]"
+  local sup=""
+  if [ $# -gt 1 ]; then
+    [ "$2" = --supersedes ] && [ -n "${3:-}" ] || die "usage: sysaudit new <name-with-dashes> [--supersedes <id>]"
+    sup="$(resolve "$3")"
+    [ "$(state "$sup")" = up ] || die "$sup is not applied on $HOST: change it with amend, or edit it if it is a draft"
+  fi
+  lock
+  local last next dir mode day
+  mode="$(conf ids)"
+  case "${mode:-global}" in
+    global)
+      last="$(steps | awk '!/\//' | tail -1)"; last="${last%%-*}"
+      next="$(printf '%04d' "$(( 10#${last:-0} + 1 ))")-$name" ;;
+    daily)
+      day="$(date +%F)"
+      last="$(steps | awk -v d="$day/" 'index($0, d) == 1' | tail -1)"; last="${last#*/}"; last="${last%%-*}"
+      next="$day/$(printf '%02d' "$(( 10#${last:-0} + 1 ))")-$name" ;;
+    *) die "ids=$mode in sysaudit.conf: use global or daily" ;;
+  esac
+  name="$next"
+  dir="$(step_path "$name")"; mkdir -p "$dir"; index_build
+  cat > "$dir/step.conf" <<'EOF'
+# One changeset = one thing you would undo as a whole (title needs an "and"? split it).
+title=""        # one line: what changes
+why=""          # one line: why
+touches=""      # files, packages, units it changes
+requires=""     # changeset ids this builds on, e.g. "0002 0005"
+supersedes=""   # an applied changeset this one changes, instead of amending it (its full id); then
+                # up.sh goes from what that changeset left to the new state, down.sh back to it
+reverts=""      # set by `sysaudit revert`: the changeset this one takes back (leave it to that command)
+reversible=yes  # yes | partial (undo can't restore everything; say what in README) | no (no down.sh)
+sudo=no         # yes if up/down need root (the user then runs it in a terminal)
+manual=no       # yes if it can only be done by hand (GUI); README has the instructions
+EOF
+  printf '#!/usr/bin/env bash\n# Apply. Must be safe to run twice.\nset -euo pipefail\n' > "$dir/up.sh"
+  printf '#!/usr/bin/env bash\n# Undo exactly what up.sh did.\nset -euo pipefail\n' > "$dir/down.sh"
+  printf '# %s\n\nDetails, decisions, and what down.sh cannot restore (if anything).\n' "$name" > "$dir/README.md"
+  if [ -n "$sup" ]; then
+    load "$sup"
+    sed -i "s|^supersedes=\"\"|supersedes=\"$(sid "$sup")\"|" "$dir/step.conf"
+    printf '\nSupersedes %s (%s): up.sh changes what that changeset left; down.sh puts it back.\n' \
+      "$(sid "$sup")" "$title" >> "$dir/README.md"
+  fi
+  local note="step created${sup:+, supersedes $(sid "$sup")}"
+  if [ -n "${REVERT_OF:-}" ]; then   # from cmd_revert: a revert step, filled in completely
+    load "$REVERT_OF"
+    local rid; rid="$(sid "$REVERT_OF")"
+    {
+      echo "# A revert changeset: it takes back $rid on top of the stack (made by sysaudit revert)."
+      echo "# apply runs $rid's down.sh, undo its up.sh, each in $rid's folder; up.sh and down.sh here are not run."
+      conf_line title "Revert $rid: $title"
+      conf_line why "$REVERT_WHY"
+      conf_line touches "$touches"
+      echo 'requires=""'
+      echo 'supersedes=""'
+      echo "reverts=\"$rid\""
+      echo "reversible=$reversible"
+      echo "sudo=$sudo"
+      echo "manual=$manual"
+    } > "$dir/step.conf"
+    printf '#!/usr/bin/env bash\n# Not run: this changeset reverts %s, so apply runs %s'"'"'s down.sh instead.\n' "$rid" "$rid" > "$dir/up.sh"
+    printf '#!/usr/bin/env bash\n# Not run: undoing this changeset runs %s'"'"'s up.sh instead, which puts it back.\n' "$rid" > "$dir/down.sh"
+    printf '# %s\n\nReverts %s (%s), on top of the stack: applying this changeset runs %s'"'"'s down.sh,\nundoing it runs %s'"'"'s up.sh.\n\nWhy: %s\n' \
+      "$name" "$rid" "$title" "$rid" "$rid" "$REVERT_WHY" > "$dir/README.md"
+    [ "$manual" = yes ] && printf '\nA manual changeset: take it back by hand as %s'"'"'s README describes, then record it with\n`sysaudit mark %s up`.\n' \
+      "$rid" "$(sid "$name")" >> "$dir/README.md"
+    note="step created, reverts $rid"
+  fi
+  NEW_STEP="$name"
+  record "$name" new ok "$note"   # who wrote the step; applying it is a separate entry
+  commit "new $name" "$name"
+  is_daily "$name" && echo "id: $(sid "$name")  (sysaudit apply $(sid "$name"); name it with its day)" >&2
+  echo "$dir"
+}
+
+# Steps in effect per the journal (any host), in the order they took effect: by the up that started
+# their current applied period. Sessions working in parallel may apply steps out of number order;
+# replay follows the order they really ran in.
+effect_order() {
+  awk -F'\t' 'NR>1 && ($5=="ok" || $5=="marked") {
+      if ($4=="up" && !($3 in on)) { on[$3]=1; pos[$3]=NR }
+      else if ($4=="down") delete on[$3] }
+    END { for (s in on) print pos[s] "\t" s }' "$JOURNAL" | sort -n | cut -f2
+}
+
+cmd_replay() {
+  journal_init
+  local s
+  for s in $(effect_order); do
+    [ -d "$(step_path "$s")" ] || { warn "$s is in effect per the journal but has no folder; skipped"; continue; }
+    [ "$(state "$s")" = up ] && continue
+    load "$s"
+    local flag=""; [ "$reversible" = no ] && flag="--irreversible"
+    cmd_up "$s" $flag || die "replay stopped at $s"
+  done
+  echo "replay: done"
+}
+
+# File step folders of an older layout (NNNN-name/ at the top, or YYYY/MM/NNNN-name/) into
+# YYYY/YYYY-MM-DD/NNNN-name/, by the day of the step's first journal entry (else its first commit,
+# else today). Uses `git mv` in a git data
+# folder, so `git log --follow` keeps each file's history; commits only the moves. The journal is
+# not touched: it records step names, not folders. Running it again does nothing.
+step_day() { # step [folder relative to the data folder] -> YYYY-MM-DD
+  local m
+  m="$(awk -F'\t' -v s="$1" 'NR>1 && $3==s {print substr($1,1,10); exit}' "$JOURNAL")"
+  if ! is_day "$m" && git_on; then
+    m="$(git -C "$SYS" log --format=%cd --date=format:%F -- "${2:-$1}" 2>/dev/null | tail -1)"
+  fi
+  is_day "$m" || m="$(date +%F)"
+  echo "$m"
+}
+
+cmd_migrate() {
+  lock; journal_init
+  local name path old=() s rel d
+  while IFS=$'\t' read -r name path; do
+    rel="${path#"$SYS"/}"
+    [[ "$rel" =~ ^[0-9]{4}/[0-9]{4}-[0-9]{2}-[0-9]{2}/ ]] || old+=("$rel")
+  done < <(step_dirs)
+  [ ${#old[@]} -gt 0 ] || { echo "migrate: nothing to do (every changeset folder is in YYYY/YYYY-MM-DD/)"; return 0; }
+  for rel in "${old[@]}"; do
+    s="$(basename "${rel%/}")"
+    step_busy "$s" && die "$s is being applied or undone right now: migrate when it is done"
+    compgen -G "$SYS/$DAY_GLOB/$s" >/dev/null \
+      && die "$s exists both in ${rel%/} and in a YYYY/YYYY-MM-DD folder: keep one by hand"
+  done
+  local usegit=no paths=() dest
+  git_on && usegit=yes
+  for rel in "${old[@]}"; do
+    rel="${rel%/}"; s="$(basename "$rel")"
+    dest="$(step_day "$s" "$rel")"; dest="$SYS/${dest%%-*}/$dest/$s"
+    mkdir -p "$(dirname "$dest")"
+    if [ "$usegit" = yes ] && [ -n "$(git -C "$SYS" ls-files -- "$rel" | head -1)" ]; then
+      git -C "$SYS" mv -- "$rel" "$dest"
+      paths+=("$SYS/$rel" "$dest")
+    else
+      mv -- "$SYS/$rel" "$dest"
+    fi
+    if [ "$rel" != "$s" ]; then  # YYYY/MM/: remove the month folder once it is empty
+      rmdir "$SYS/$(dirname "$rel")" 2>/dev/null || true
+    fi
+    echo "$rel -> ${dest#"$SYS"/}"
+  done
+  index_build
+  if [ ${#paths[@]} -gt 0 ]; then
+    git -C "$SYS" commit -q -m "sysaudit: migrate ${#old[@]} step folders into YYYY/YYYY-MM-DD/" -m "$(commit_body)" -- "${paths[@]}" \
+      || warn "git commit failed in $SYS (the folders are moved; commit them by hand)"
+  fi
+  echo "migrate: ${#old[@]} changeset folders moved"
+}
+
+# Transcript of a Claude Code session, if it is still on this machine.
+transcript() {
+  local sid="$1" base="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
+  [ "$sid" = "-" ] || [ -z "$sid" ] && return 0
+  ls "$base"/*/"$sid".jsonl 2>/dev/null | head -1
+}
+
+row_line() { # one journal row, readable
+  local t="$1" s="$2" a="$3" res="$4" by="$5" sess="$6" cwd="$7"
+  local tt="?"; [ -d "$(step_path "$s")" ] && { load "$s"; tt="$title"; }
+  local who_="$by"; [ "$by" = claude ] && who_="claude ${sess:0:8}"
+  local act="$a"; [ "$res" = marked ] && act="$a(rec)"; [ "$res" = fail ] && act="$a FAIL"
+  printf '%s  %-9s %-28s %-16s %s\n' "${t/_/ }" "$act" "$s" "$who_" "$tt"
+  [ -n "$cwd" ] && printf '%46s from %s\n' "" "${cwd/#$HOME/\~}"
+  return 0
+}
+
+cmd_recent() {
+  journal_init
+  local days="${1:-2}"; [[ "$days" =~ ^[0-9]+$ ]] || die "usage: sysaudit recent [days]"
+  local since; since="$(date -d "-$days days" +%F_%T)"
+  echo "Changes on any host since ${since/_/ } (newest first):"
+  local n=0
+  while IFS=$'\x1f' read -r t h s a res by sess dsess note cwd hash; do
+    [[ "$t" < "$since" ]] && continue
+    [ "$a" = seal ] && continue
+    row_line "$t" "$s" "$a" "$res" "$by" "$sess" "$cwd"; n=$((n+1))
+  done < <(journal_rows | tac)
+  [ "$n" -gt 0 ] || echo "  nothing"
+  echo "Details of one: sysaudit show <changeset>. Search: sysaudit find <words>."
+}
+
+cmd_find() {
+  [ $# -gt 0 ] || die "usage: sysaudit find <words>"
+  journal_init
+  local s hay w ok found=0 last
+  for s in $(steps); do
+    hay="$(cat "$(step_path "$s")/step.conf" "$(step_path "$s")/README.md" 2>/dev/null; echo "$s"; awk -F'\t' -v s="$s" '$3==s{print $9}' "$JOURNAL")"
+    ok=1; for w in "$@"; do grep -qiF -- "$w" <<<"$hay" || { ok=0; break; }; done
+    [ "$ok" = 1 ] || continue
+    load "$s"; found=1
+    last="$(awk -F'\t' -v s="$s" '$3==s && $4!="seal" {l=$1" "$4} END{print l}' "$JOURNAL")"
+    case "$(state "$s")" in up) st=applied ;; down) st=reverted ;; *) st=pending ;; esac
+    printf '%-28s %-9s last: %-26s %s\n%30s touches: %s\n' "$s" "$st" "${last/_/ }" "$title" "" "$touches"
+  done
+  [ "$found" = 1 ] || echo "no changeset mentions: $*"
+}
+
+cmd_show() {
+  local s; s="$(resolve "$1")"; load "$s"; journal_init
+  echo "== $s: $title"
+  echo "why:        $why"
+  echo "touches:    $touches"
+  echo "requires:   ${requires:-none}   reversible: $reversible   sudo: $sudo   manual: $manual"
+  [ -z "$supersedes" ] || echo "supersedes: $supersedes"
+  [ -z "$reverts" ] || echo "reverts:    $reverts"
+  local by; by="$(superseded_by "$s")"; [ -z "$by" ] || echo "superseded by: $by"
+  by="$(superseded_by "$s" reverts)"; [ -z "$by" ] || echo "reverted by: $by"
+  load "$s"
+  case "$(state "$s")" in up) st=applied ;; down) st=reverted ;; *) st=pending ;; esac
+  echo "state:      $st on $HOST"
+  local ev la lr h; IFS=$'\x1f' read -r ev la lr h < <(facts "$s")
+  echo "contents:   $(step_hash "$s") now, ${h:-none} recorded; check: $(check "$s")"
+  echo "files:      $(cd "$(step_path "$s")" && ls | tr '\n' ' ')($(step_path "$s"))"
+  echo
+  echo "journal:"
+  local t st2 a res by sess dsess note cwd hash seen=""
+  while IFS=$'\x1f' read -r t h st2 a res by sess dsess note cwd hash; do
+    [ "$st2" = "$s" ] || continue
+    printf '  %s  %-6s %-7s %-7s %s%s\n' "${t/_/ }" "$a" "$res" "$h" "$by" "${note:+  ($note)}"
+    [ -n "$cwd" ] && printf '        from %s\n' "${cwd/#$HOME/\~}"
+    if [ "$by" = claude ] && [[ " $seen " != *" $sess "* ]]; then seen="$seen $sess"; fi
+  done < <(journal_rows)
+  local sid tr
+  for sid in $seen; do
+    echo
+    echo "Claude session $sid:"
+    local dsid; dsid="$(awk -F'\t' -v x="$sid" '$7==x && $8!="-" {d=$8} END{print d}' "$JOURNAL")"
+    [ -n "$dsid" ] && echo "  desktop app session: $dsid"
+    tr="$(transcript "$sid")"
+    if [ -n "$tr" ]; then
+      echo "  transcript: $tr"
+      echo "  resume:     cd <that project folder> && claude --resume $sid"
+    else
+      echo "  transcript not on this machine (other host, or cleaned up)"
+    fi
+  done
+  return 0
+}
+
+# The current step: the draft or open step this Claude session touched last (its last new, amend
+# or adopt is this session's), else the newest step by number. The session is recognized by
+# CLAUDE_CODE_SESSION_ID or the desktop app's CLAUDE_CODE_HOST_SESSION_ID, as in the guard.
+current_step() {
+  local sid="${CLAUDE_CODE_SESSION_ID:-}" dsid="${CLAUDE_CODE_HOST_SESSION_ID:-}" s
+  if [ -n "$sid$dsid" ]; then
+    while read -r s; do
+      [ -d "$(step_path "$s")" ] && [ "$(lock_state "$s")" != locked ] && { echo "$s"; return 0; }
+    done < <(awk -F'\t' -v a="$sid" -v b="$dsid" '
+        NR>1 && ($4=="new" || $4=="amend" || $4=="adopt") { o7[$3]=$7; o8[$3]=$8; n[$3]=NR }
+        END { for (s in n) if ((a!="" && o7[s]==a) || (b!="" && b!="-" && o8[s]==b)) print n[s] "\t" s }' "$JOURNAL" \
+      | sort -rn | cut -f2)
+  fi
+  s="$(steps | tail -1)"
+  [ -n "$s" ] || die "no changesets yet (sysaudit new <name>)"
+  echo "$s"
+}
+
+pick() { if [ -n "${1:-}" ]; then resolve "$1"; else journal_init; current_step; fi; }
+
+state_word() { case "$(state "$1")" in up) echo applied ;; down) echo reverted ;; *) echo pending ;; esac; }
+
+cmd_history() {
+  local n="${1:-10}"; [[ "$n" =~ ^[0-9]+$ ]] || die "usage: sysaudit history [n]"
+  journal_init
+  local rows s p day w=9
+  rows="$(step_dirs | tail -n "$n" | tac)"
+  while IFS=$'\t' read -r s p; do [ ${#s} -gt "$w" ] && w=${#s}; done <<<"$rows"
+  printf "%-10s  %-${w}s  %-11s %-7s %s\n" DATE CHANGESET STATE CHECK TITLE
+  [ -n "$rows" ] || { echo "no changesets yet"; return 0; }
+  hash_all; sup_map
+  while IFS=$'\t' read -r s p; do
+    load "$s"
+    day="${p%/*}"; day="${day##*/}"; is_day "$day" || day="$(step_day "$s" "${p#"$SYS"/}")"
+    state_v "$s"; check_v "$s"
+    printf "%-10s  %-${w}s  %-11s %-7s %s\n" "$day" "$s" "$ST" "$CHK" "$title"
+  done <<<"$rows"
+}
+
+cmd_path() { local s; s="$(pick "${1:-}")"; step_path "$s"; }
+
+cmd_open() {
+  local s d opener; s="$(pick "${1:-}")"; d="$(step_path "$s")"
+  opener="${SYSAUDIT_OPEN:-$(conf open)}"; opener="${opener:-xdg-open}"
+  command -v "${opener%% *}" >/dev/null || die "cannot open $d: '${opener%% *}' not found (set SYSAUDIT_OPEN or open= in sysaudit.conf)"
+  # Detached and silent: the caller (a terminal, an agent's shell) does not wait for the window.
+  # shellcheck disable=SC2086
+  setsid -f $opener "$d" </dev/null >/dev/null 2>&1
+  echo "$d"
+}
+
+# Claude Code skills shipped in claude/skills/: one link per skill in ~/.claude/skills. Only links
+# that point here are replaced or removed; anything else with the same name is left alone.
+# OpenCode: its `/` menu lists command files (~/.config/opencode/commands/<name>.md), not skills.
+# Each command written here holds the gib skill's text (SKILL.md without its frontmatter), so
+# OpenCode needs to read nothing outside the project, and fills in $ARGUMENTS as for any command.
+# A change to the skill therefore needs `skills install opencode` again; `status` says when.
+# A YAML comment in the frontmatter (not shown in the prompt) makes a file ours: uninstall removes
+# only files that carry it, install never overwrites a file without it.
+OC_MARK='gibraltar: written by `sysaudit skills install opencode`'
+opencode_command() { # name -> the command file's contents
+  printf -- '---\n# %s; uninstall removes it\n' "$OC_MARK"
+  printf 'description: "Gibraltar (sysaudit) changesets on this machine: explain, recent, find, show, history, status%s"\n---\n' \
+    "$( [ "$1" = gibraltar ] && echo ' (long name of /gib)' )"
+  awk 'NR == 1 && $0 == "---" { fm = 1; next } fm && $0 == "---" { fm = 0; next } !fm' \
+    "$TOOL/claude/skills/gib/SKILL.md"
+}
+skills_opencode() {
+  local dir="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/commands" name f
+  for name in gib gibraltar; do
+    f="$dir/$name.md"
+    case "${1:-status}" in
+      install)
+        if [ -e "$f" ] && ! grep -qF -- "$OC_MARK" "$f"; then
+          warn "$f exists and is not this tool's command: left alone"; continue
+        fi
+        mkdir -p "$dir"; opencode_command "$name" > "$f"
+        echo "/$name (OpenCode): $f" ;;
+      uninstall)
+        if [ -f "$f" ] && grep -qF -- "$OC_MARK" "$f"; then rm -f "$f"; echo "/$name (OpenCode): removed $f"
+        elif [ -e "$f" ]; then warn "$f is not this tool's command: left alone"
+        else echo "/$name (OpenCode): not installed (no $f)"; fi ;;
+      status)
+        if [ -f "$f" ] && grep -qF -- "$OC_MARK" "$f"; then
+          if [ "$(cat "$f")" = "$(opencode_command "$name")" ]; then echo "/$name (OpenCode): installed ($f)"
+          else echo "/$name (OpenCode): installed, outdated (run: sysaudit skills install opencode)"; fi
+        elif [ -e "$f" ]; then echo "/$name (OpenCode): $f is something else"
+        else echo "/$name (OpenCode): not installed"; fi ;;
+      *) die "usage: sysaudit skills install|uninstall|status [opencode]" ;;
+    esac
+  done
+}
+
+cmd_skills() {
+  case "${2:-claude}" in
+    claude) ;;
+    opencode) skills_opencode "${1:-status}"; return ;;
+    *) die "usage: sysaudit skills install|uninstall|status [opencode]" ;;
+  esac
+  local dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills" src name l
+  for src in "$TOOL"/claude/skills/*/; do
+    src="${src%/}"; name="$(basename "$src")"; l="$dir/$name"
+    [ -f "$src/SKILL.md" ] || continue
+    case "${1:-status}" in
+      install)
+        if [ -L "$l" ] && [ "$(readlink -f "$l")" != "$(readlink -f "$src")" ] || { [ -e "$l" ] && [ ! -L "$l" ]; }; then
+          warn "$l exists and is not this tool's skill: left alone"; continue
+        fi
+        mkdir -p "$dir"; ln -sfn "$src" "$l"; echo "/$name: $l -> $src" ;;
+      uninstall)
+        if [ -L "$l" ] && [ "$(readlink -f "$l")" = "$(readlink -f "$src")" ]; then rm -f "$l"; echo "/$name: removed $l"
+        elif [ -e "$l" ] || [ -L "$l" ]; then warn "$l is not this tool's skill: left alone"
+        else echo "/$name: not installed (no $l)"; fi ;;
+      status)
+        if [ -L "$l" ] && [ "$(readlink -f "$l")" = "$(readlink -f "$src")" ]; then echo "/$name: installed ($l)"
+        elif [ -e "$l" ] || [ -L "$l" ]; then echo "/$name: $l is something else"
+        else echo "/$name: not installed"; fi ;;
+      *) die "usage: sysaudit skills install|uninstall|status" ;;
+    esac
+  done
+}
+
+cmd_log() { journal_init; tail -n "${1:-20}" "$JOURNAL" | column -t -s $'\t'; }
+
+cmd_changelog() {
+  journal_init
+  {
+    echo "# System changes"
+    echo
+    echo "> Generated by \`sysaudit changelog\` from \`journal.tsv\` and the changeset folders; do not edit."
+    echo "> Undo the newest changeset with \`sysaudit undo <id>\`; take back an older one with a changeset on top, \`sysaudit revert <id> \"<why>\"\` (not for irreversible ones). Newest first."
+    echo
+    echo "| Time | Host | Changeset | Action | What | Touches | Reversible | Why | By |"
+    echo "|---|---|---|---|---|---|---|---|---|"
+    journal_rows | tac | while IFS=$'\x1f' read -r t h s a res by sess dsess note cwd hash; do
+      [ "$a" = seal ] && continue
+      if [ -n "${STEP_P[$s]:-}" ]; then load "$s"; else title="?"; touches=""; why=""; reversible="?"; fi
+      local act="$a"
+      [ "$res" = marked ] && act="$a (recorded)"
+      [ "$res" = fail ] && act="$a FAILED"
+      local by_txt="$by"; [ "$by" = claude ] && by_txt="Claude \`${sess:0:8}\`"
+      [ -n "$note" ] && why="$why ($note)"
+      printf '| %s | %s | %s | %s | %s | %s | %s | %s | %s |\n' \
+        "${t/_/ }" "$h" "$s" "$act" "$title" "$touches" "$reversible" "$why" "$by_txt"
+    done
+    if [ -f "$SYS/baseline.md" ]; then echo; cat "$SYS/baseline.md"; fi
+  } > "$CHANGELOG"
+  echo "$CHANGELOG"
+}
+
+cmd_init() {
+  local dir="" git=yes a
+  for a in "$@"; do
+    case "$a" in
+      --no-git) git=no ;;
+      -*) die "usage: sysaudit init [<data-dir>] [--no-git]" ;;
+      *) [ -z "$dir" ] || die "usage: sysaudit init [<data-dir>] [--no-git]"; dir="$a" ;;
+    esac
+  done
+  if [ -z "$dir" ]; then   # default: gibraltar-records next to the tool; the user approves it
+    local def; def="$(dirname "$TOOL")/gibraltar-records"
+    [ -t 0 ] || die "no terminal to ask. Ask the user where the data folder should be (suggest $def), then: sysaudit init <dir>"
+    read -r -p "data folder [$def]: " dir; dir="${dir:-$def}"
+    dir="${dir/#\~/$HOME}"
+  fi
+  dir="$(realpath -m "$dir")"; mkdir -p "$dir" "$(dirname "$CONFIG")"
+  printf '%s\n' "$dir" > "$CONFIG"
+  set_dir "$dir"
+  journal_init
+  if [ "$git" = no ]; then
+    grep -qs '^git=' "$SYS/sysaudit.conf" || echo "git=no" >> "$SYS/sysaudit.conf"
+  elif ! git -C "$SYS" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    git -C "$SYS" init -q && echo "git repository created in $SYS"
+    commit "init data folder"
+  fi
+  echo "data folder: $dir (saved in $CONFIG)"
+}
+
+need_data() {
+  [ -n "$SYS" ] && [ -d "$SYS" ] || die "no data folder. Run: sysaudit init [<dir>]  (or set SYSAUDIT_DIR)"
+}
+
+cmd="${1:-status}"
+case "$cmd" in init|guard|rules|skills|help|-h|--help) ;; *) need_data; index_build ;; esac
+case "$cmd" in
+  status)    cmd_status ;;
+  # up / down: hidden aliases of apply / undo (migration-style names; kept so old habits work)
+  apply|up)  [ $# -ge 2 ] || die "usage: sysaudit apply <id> [--irreversible]"; cmd_up "$2" "${3:-}" ;;
+  undo|down) [ $# -ge 2 ] || die "usage: sysaudit undo <id> [--overlap-ok]"
+             if [ "$2" = --overlap-ok ]; then cmd_down "${3:-}" --overlap-ok; else cmd_down "$2" "${3:-}"; fi ;;
+  rewind)    [ $# -ge 2 ] || die "usage: sysaudit rewind <id> [--yes]"; cmd_rewind "$2" "${3:-}" ;;
+  revert)    shift; cmd_revert "$@" ;;
+  mark)      [ $# -ge 3 ] || die "usage: sysaudit mark <id> up|down [note]"; shift; cmd_mark "$@" ;;
+  new)       shift; cmd_new "$@" ;;
+  amend)     [ $# -ge 3 ] || die "usage: sysaudit amend <id> <why>"; shift; cmd_amend "$@" ;;
+  seal)      shift; cmd_seal "$@" ;;
+  adopt)     [ $# -ge 2 ] || die "usage: sysaudit adopt <id> [note]"; shift; cmd_adopt "$@" ;;
+  replay)    cmd_replay ;;
+  migrate)   cmd_migrate ;;
+  log)       cmd_log "${2:-20}" ;;
+  recent)    cmd_recent "${2:-2}" ;;
+  find)      shift; cmd_find "$@" ;;
+  show)      s="$(pick "${2:-}")" || exit 1; cmd_show "$s" ;;
+  history)   cmd_history "${2:-10}" ;;
+  path)      cmd_path "${2:-}" ;;
+  open)      cmd_open "${2:-}" ;;
+  skills)    shift; cmd_skills "$@" ;;
+  changelog) lock; cmd_changelog; commit "changelog regenerated" ;;
+  init)      shift; cmd_init "$@" ;;
+  where)     echo "$SYS" ;;
+  rules)     shift; python3 -I "$TOOL/rules/install.py" "${1:-status}" "${@:2}" ;;
+  guard)     shift
+             case "${2:-claude}" in
+               claude) python3 -I "$TOOL/claude/install.py" "${1:-status}" ;;
+               opencode) python3 -I "$TOOL/opencode/install.py" "${1:-status}" "${3:-$CALLER_DIR}" ;;
+               *) die "no guard for '$2' yet (claude, opencode); its agent can still read the rules: sysaudit rules install <its instruction file>" ;;
+             esac ;;
+  -h|--help|help) sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown command: $1 (see: sysaudit help)" ;;
+esac

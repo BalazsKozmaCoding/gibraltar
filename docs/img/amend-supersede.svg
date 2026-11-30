@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 440" width="720" height="440" font-family="Noto Sans, Segoe UI, Helvetica, Arial, sans-serif">
+<rect x="0" y="0" width="720" height="440" rx="16" fill="#f6f8fa"/>
+<text x="24" y="34" font-size="12.5" fill="#24292f" font-weight="700">1. Before: amend rewrote an older changeset in place</text>
+<rect x="24" y="44" width="80" height="30" rx="4" fill="#5b7690"/>
+<text x="64.0" y="63" font-size="10" fill="#ffffff" text-anchor="middle">0041 v1</text>
+<rect x="107" y="44" width="70" height="30" rx="4" fill="#8fa3c4"/>
+<text x="142.0" y="63" font-size="10" fill="#10203a" text-anchor="middle">0042</text>
+<rect x="180" y="44" width="70" height="30" rx="4" fill="#8fa3c4"/>
+<text x="215.0" y="63" font-size="10" fill="#10203a" text-anchor="middle">0043</text>
+<line x1="257" y1="59" x2="283" y2="59" stroke="#57606a" stroke-width="2"/>
+<path d="M283,54 L292,59 L283,64 Z" fill="#57606a"/>
+<text x="274" y="88" font-size="10" fill="#57606a" text-anchor="middle">amend 0041</text>
+<rect x="299" y="44" width="80" height="30" rx="4" fill="#6d8fc7"/>
+<text x="339.0" y="63" font-size="10" fill="#ffffff" text-anchor="middle">0041 v2</text>
+<rect x="382" y="44" width="70" height="30" rx="4" fill="#8fa3c4"/>
+<text x="417.0" y="63" font-size="10" fill="#10203a" text-anchor="middle">0042</text>
+<rect x="455" y="44" width="70" height="30" rx="4" fill="#8fa3c4"/>
+<text x="490.0" y="63" font-size="10" fill="#10203a" text-anchor="middle">0043</text>
+<text x="24" y="108" font-size="10.5" fill="#57606a" text-anchor="start">v2 sits in v1's place: the order no longer says when the change was made, 0042 and 0043 were</text>
+<text x="24" y="124" font-size="10.5" fill="#57606a" text-anchor="start">applied on top of v1, and undo 0041 takes back v2 while v1 is left only in git history.</text>
+<text x="24" y="152" font-size="12.5" fill="#24292f" font-weight="700">2. Now: only the newest applied changeset is amended; an older one gets a new changeset</text>
+<rect x="24" y="162" width="80" height="30" rx="4" fill="#5b7690"/>
+<text x="64.0" y="181" font-size="10" fill="#ffffff" text-anchor="middle">0041 v1</text>
+<rect x="107" y="162" width="70" height="30" rx="4" fill="#8fa3c4"/>
+<text x="142.0" y="181" font-size="10" fill="#10203a" text-anchor="middle">0042</text>
+<rect x="180" y="162" width="70" height="30" rx="4" fill="#8fa3c4"/>
+<text x="215.0" y="181" font-size="10" fill="#10203a" text-anchor="middle">0043</text>
+<rect x="253" y="162" width="150" height="30" rx="4" fill="#6d8fc7"/>
+<text x="328.0" y="175" font-size="10" fill="#ffffff" text-anchor="middle">0044</text>
+<text x="328.0" y="186" font-size="10" fill="#ffffff" text-anchor="middle">supersedes=0041: v1 to v2</text>
+<path d="M64,200 L64,205 L328,205 L328,200" fill="none" stroke="#6d8fc7" stroke-width="2"/>
+<text x="24" y="222" font-size="10.5" fill="#3f5f99" text-anchor="start">0044 builds on 0041: it cannot be applied without 0041, and 0041 cannot be undone while 0044 is applied</text>
+<text x="24" y="246" font-size="10.5" fill="#57606a" text-anchor="start">undo 0044: down.sh goes back to v1. The order says when v2 came, and 0042, 0043 keep what they</text>
+<text x="24" y="262" font-size="10.5" fill="#57606a" text-anchor="start">were applied on. sysaudit status shows 0041 as superseded, its title followed by -&gt; 0044.</text>
+<text x="24" y="302" font-size="12.5" fill="#24292f" font-weight="700">3. What to run</text>
+<rect x="24" y="312" width="672" height="84" rx="8" fill="#f3efe6"/>
+<rect x="24" y="312" width="3" height="84" fill="#c9b47e"/>
+<text x="38" y="334" font-size="11" fill="#24292f" text-anchor="start" font-family="Noto Sans Mono, DejaVu Sans Mono, Consolas, monospace">sysaudit amend 0043 "why"</text>
+<text x="330" y="334" font-size="10.5" fill="#57606a" text-anchor="start">the newest applied changeset: edit it in place, apply again</text>
+<text x="38" y="360" font-size="11" fill="#24292f" text-anchor="start" font-family="Noto Sans Mono, DejaVu Sans Mono, Consolas, monospace">sysaudit amend 0041 "why"</text>
+<text x="330" y="360" font-size="10.5" fill="#57606a" text-anchor="start">refused: changesets were applied after it</text>
+<text x="38" y="386" font-size="11" fill="#24292f" text-anchor="start" font-family="Noto Sans Mono, DejaVu Sans Mono, Consolas, monospace">sysaudit new &lt;name&gt; --supersedes 0041</text>
+<text x="330" y="386" font-size="10.5" fill="#57606a" text-anchor="start">the new changeset; fill its up.sh and down.sh</text>
+<rect x="306" y="416" width="14" height="10" rx="2" fill="#5b7690"/>
+<text x="326" y="425" font-size="10" fill="#24292f" text-anchor="start">the changeset</text>
+<rect x="410" y="416" width="14" height="10" rx="2" fill="#8fa3c4"/>
+<text x="430" y="425" font-size="10" fill="#24292f" text-anchor="start">applied later</text>
+<rect x="508" y="416" width="14" height="10" rx="2" fill="#6d8fc7"/>
+<text x="528" y="425" font-size="10" fill="#24292f" text-anchor="start">the change to it</text>
+</svg>

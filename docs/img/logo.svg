@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="gibraltar logo: the Rock of Gibraltar seen from the north-west, across the bay">
+  <title>gibraltar</title>
+  <defs>
+    <clipPath id="r"><rect width="128" height="128" rx="24"/></clipPath>
+  </defs>
+  <g clip-path="url(#r)">
+    <!-- sky -->
+    <rect width="128" height="128" fill="#6f8fac"/>
+    <!-- the shoulder, behind the main face -->
+    <path fill="#a8a291" d="M22 96L25 86L29 71L34 58L36 51L46 48L53 48L59 53L60 96Z"/>
+    <!-- the main face, in front: its left edge comes down over the shoulder; the long ridge goes down to the right -->
+    <path fill="#d3cbb9" d="M52 96L54 82L57 68L60 56L63 46L65 35L68 31L71 30L75 36L82 43L92 52L101 60L110 66L119 71L128 77V96Z"/>
+    <!-- the darker, green slope under the ridge -->
+    <path fill="#6f7660" d="M71 30L75 36L82 43L92 52L101 60L110 66L119 71L128 77V88L114 80L102 70L90 58L80 46Z"/>
+    <!-- calm sea in front -->
+    <rect y="96" width="128" height="32" fill="#2b4f6e"/>
+    <path d="M18 106H40M56 106H82M96 106H116M30 116H60M76 116H104" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.3"/>
+  </g>
+</svg>
