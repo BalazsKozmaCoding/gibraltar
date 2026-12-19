@@ -1,7 +1,7 @@
 ---
 name: gibraltar
 description: Long-name alias of the gib skill (Gibraltar / sysaudit changesets on this machine). Explains what a changeset does, lists what changed lately and the last changesets. Use when the user invokes /gibraltar.
-argument-hint: "[explain [id] | history [n] | find <words> | recent [days] | status | show [id]]"
+argument-hint: "[explain [id] | history [n] [dev|all] | find <words> | recent [days] [dev|all] | status [dev|all] | show [id]]"
 ---
 
 # /gibraltar

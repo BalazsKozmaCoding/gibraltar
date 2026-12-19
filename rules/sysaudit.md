@@ -31,6 +31,15 @@
   "<why>"`, edit, then `sysaudit apply <id>` again. An older one is changed by a new changeset,
   `sysaudit new <name> --supersedes <id>`: its `up.sh` changes what `<id>` left, its `down.sh`
   puts that back.
+- Two sets. A dev change only affects a tool the user develops: installing it or a new version, its
+  links, launcher, icon, its own user service or timer, skill links to it, an entry that registers
+  only it with another program (enabling it as a KWin script, a browser's native-messaging entry):
+  `sysaudit new --dev <name>`.
+  Everything else (packages, `/etc`, sudo, firmware, devices, other programs' services and settings,
+  desktop and agent settings, how the machine behaves), and anything mixed or unsure, is a system
+  change: plain `sysaudit new <name>`. `requires=` works across the sets; each set has its own undo
+  stack. `sysaudit refile <id> dev|system "<why>"` moves one. `status`, `history`, `recent` show system
+  changes; add `--dev` or `--all`.
 - Other sessions may use sysaudit at the same time. A draft changeset another session started is
   theirs: don't edit or apply it; ask the user, and only with their OK run `sysaudit adopt <id>`.
 - One changeset = one thing you would undo as a whole: changes that only make sense together are one
@@ -40,9 +49,10 @@
   `ids=daily`). Name a daily changeset with its day in commands (`sysaudit apply 04-21/1`) and in full
   in `requires=`; a bare number that fits both a global and a daily changeset is refused.
 - Irreversible changesets (`reversible=no`) need the user's explicit OK before `--irreversible`.
-- Changesets that need sudo: write the changeset, then ask the user to run `sysaudit apply <id>` in a terminal.
+- Changesets that need sudo (`sudo=yes`): `up.sh` and `down.sh` call `sudo` themselves. Write the changeset, then ask
+  the user to run `sysaudit apply <id>` (no `sudo` in front) in a terminal.
 - The command has three names for the same program: `sysaudit` (official), `gib` (short),
-  `gibraltar` (full).
+  `gibraltar` (full). Not found? It is `{TOOL}/sysaudit`.
 - `sysaudit status` shows what is applied; `sysaudit log` shows who did what (session ids).
 - Some coding agents also have a guard installed that blocks common direct changes (Claude Code: a
   PreToolUse hook; OpenCode: a plugin in the project's `.opencode/plugins/`; both run

@@ -41,12 +41,38 @@ def read(path):
 
 
 def write(path, text):
-    """Replace the file atomically: a crash can never leave it empty or half-written."""
+    """Replace the file atomically: a crash can never leave it empty or half-written. A link stays a link
+    (dotfiles kept in a repository): the file it points to is written. The file's permissions stay."""
+    path = os.path.realpath(path)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     tmp = path + ".sysaudit.tmp"
+    mode = os.stat(path).st_mode & 0o7777 if os.path.exists(path) else None
     with open(tmp, "w") as f:
+        if mode is not None:
+            os.fchmod(f.fileno(), mode)
         f.write(text)
     os.replace(tmp, path)
+
+
+def unclosed(text):
+    """The marker pair whose first begin line has no end line of its own, or None."""
+    for b, e in [*OLD_MARKERS, (BEGIN, END)]:
+        if b in text:
+            inside, found, _ = text.split(b, 1)[1].partition(e)
+            if not found or b in inside:
+                return b, e
+    return None
+
+
+def refuse_unclosed(*paths):
+    """Stop before anything is written when a block has no end line: taking it out would take the text below with it."""
+    for path in paths:
+        pair = unclosed(read(path))
+        if pair:
+            b, e = pair
+            sys.exit(f"sysaudit: {path}: the line {e} is missing below {b}. Nothing was changed, as taking the block out "
+                     f"would delete your own text below it.\nRepair: put the line {e} back where the block ends (or delete "
+                     f"the begin line and the old block yourself), then run the command again.")
 
 
 def strip_block(text):
@@ -71,6 +97,7 @@ def block_body(path):
 
 def put_block(path, body):
     """Add the block at the end, or replace the one already there. Returns True if the file changed."""
+    refuse_unclosed(path)
     old = read(path)
     text = strip_block(old)
     new = text.rstrip("\n") + ("\n\n" if text.strip() else "") + block(body)
@@ -80,6 +107,7 @@ def put_block(path, body):
 
 
 def remove_block(path):
+    refuse_unclosed(path)
     text = read(path)  # read BEFORE opening for write: "w" empties the file
     if BEGIN in text or any(b in text for b, _ in OLD_MARKERS):
         write(path, strip_block(text))
@@ -98,7 +126,10 @@ def uninstall(path):
 
 def status(path):
     body = block_body(path)
-    if body is None:
+    pair = unclosed(read(path))
+    if pair:
+        state = f"broken: the line {pair[1]} is missing"
+    elif body is None:
         state = "not installed"
     elif body == rules_text():
         state = "installed"

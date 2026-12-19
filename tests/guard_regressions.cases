@@ -1,0 +1,534 @@
+deny
+cp /etc/skel/.bashrc ~/
+%%
+deny
+rsync -a /etc/skel/ ~/
+%%
+deny
+cd ~ && cp /etc/skel/.bashrc .
+%%
+deny
+echo 'apt install x' | tee /tmp/x.sh; bash /tmp/x.sh
+%%
+deny
+{ echo 'apt install x'; } > /tmp/x.sh && bash /tmp/x.sh
+%%
+deny
+for i in 1; do echo 'apt install x'; done > /tmp/x.sh; bash /tmp/x.sh
+%%
+deny
+echo 'apt install x' | sed s/a/a/ > /tmp/x.sh; bash /tmp/x.sh
+%%
+deny
+cat > Makefile <<'E'
+all:
+	sudo apt install -y x
+E
+make
+%%
+deny
+cat > package.json <<'E'
+{"scripts": {"x": "sudo apt install -y x"}}
+E
+npm run x
+%%
+deny
+cat > d/10-x <<'E'
+sudo apt install -y x
+E
+run-parts d
+%%
+deny
+cat > x.sh <<'E'
+sudo apt install -y x
+E
+ls *.sh | xargs sh
+%%
+deny
+(export HOME=/tmp/t; ./try.sh)
+rm -rf ~/.config/foo
+%%
+deny
+bash -c 'export HOME=/tmp/t; ./try.sh'; rm -rf ~/.config/foo
+%%
+deny
+export HOME=/tmp/t; ./try.sh; export HOME=@HOME@; rm -rf ~/.config/foo
+%%
+deny
+command kwriteconfig6 --file a --key b c
+%%
+deny
+K=kwriteconfig6; $K --file a --key b c
+%%
+deny
+apt install x # -s
+%%
+deny
+chroot /mnt update-grub
+%%
+deny
+systemd-run useradd x
+%%
+deny
+echo x | xargs -I {} useradd {}
+%%
+deny
+./install.sh --prefix ~/.local
+%%
+deny
+echo '
+#'; sudo apt install x
+%%
+deny
+grep 'apt install' notes.txt | sh
+%%
+deny
+sed 's/x/apt install y/' f | sh
+%%
+note
+sysaudit status
+sudo apt install x
+%%
+note
+cp dotfiles/.bashrc ~/
+%%
+deny
+cp -r /etc/skel/. $HOME/
+%%
+deny
+cp -r ~/.config/backup/.bashrc ~
+%%
+deny
+D=$HOME; cp /etc/skel/.bashrc "$D"
+%%
+deny
+cd && cp /etc/skel/.bashrc .
+%%
+deny
+cd /home; cd @HOME@; cp /etc/skel/.profile ./
+%%
+deny
+for d in /tmp ~; do cp /etc/skel/.bashrc $d; done
+%%
+deny
+cp ~/.claude/settings.json ~/.claude-work/
+%%
+deny
+cp /etc/skel/.b* ~/
+%%
+deny
+( echo 'apt install x' ) > /tmp/x.sh; sh /tmp/x.sh
+%%
+deny
+exec > /tmp/x.sh; echo 'apt install x'; bash /tmp/x.sh
+%%
+deny
+f() { echo 'apt install x'; }; f | sh
+%%
+deny
+f() { echo 'apt install x'; }; f > x.sh; bash x.sh
+%%
+deny
+echo 'apt install x' |
+  bash
+%%
+deny
+{ echo 'apt install x'; } | (cd /tmp; sh)
+%%
+deny
+echo 'apt install x' | while read -r l; do sh -c "$l"; done
+%%
+deny
+echo 'apt install x' | while read -r l; do eval "$l"; done
+%%
+deny
+printf -v c 'apt install x'; eval "$c"
+%%
+deny
+grep 'apt install' notes.txt > x.sh; bash x.sh
+%%
+deny
+c=$(grep 'apt install' notes.txt); bash -c "$c"
+%%
+deny
+eval "$(grep -m1 'apt install' notes.txt)"
+%%
+deny
+$(grep -m1 'apt install' notes.txt)
+%%
+deny
+bash <(grep 'apt install' notes.txt)
+%%
+deny
+grep 'apt install' notes.txt | xargs -I{} sh -c '{}'
+%%
+deny
+sed -n '1e apt install x' f
+%%
+deny
+rm $(grep -l foo ~/.config/*)
+%%
+deny
+$(which rm) -rf ~/.config/foo
+%%
+deny
+"rm" -rf ~/.config/foo
+%%
+deny
+cat > x.sh <<'E'
+sudo apt install -y x
+E
+bash < x.sh
+%%
+deny
+cat > x.sh <<'E'
+sudo apt install -y x
+E
+cat x.sh | bash
+%%
+deny
+cat > x.sh <<'E'
+sudo apt install -y x
+E
+sed s/a/a/ x.sh > y.sh; bash y.sh
+%%
+deny
+F=/tmp/x.sh; cat > $F <<'E'
+sudo apt install -y x
+E
+bash /tmp/x.sh
+%%
+deny
+cat > x.sh <<'E'
+sudo apt install -y x
+E
+find . -name '*.sh' -exec bash {} \;
+%%
+deny
+cat > .git/hooks/pre-commit <<'E'
+#!/bin/sh
+sudo apt install -y x
+E
+chmod +x .git/hooks/pre-commit; git commit -m x
+%%
+deny
+cat > all.mk <<'E'
+all: ; sudo apt install -y x
+E
+make -f all.mk
+%%
+deny
+cat > setup.sh <<'E'
+sudo apt install -y x
+E
+make setup
+%%
+deny
+cat <<'E' | (cd /tmp; bash)
+sudo apt install -y x
+E
+%%
+deny
+if [ -n "$T" ]; then export HOME=/tmp/t; fi; rm -rf ~/.config/foo
+%%
+deny
+f() { export HOME=/tmp/t; }; rm -rf ~/.config/foo
+%%
+deny
+export HOME=@HOME@; rm -rf ~/.config/foo
+%%
+deny
+false && export HOME=/tmp/t; rm -rf ~/.config/foo
+%%
+deny
+cat > env.sh <<'E'
+export HOME=/tmp/t
+E
+rm -rf ~/.config/foo
+%%
+deny
+echo "export HOME=/tmp/t"; rm -rf ~/.config/foo
+%%
+deny
+sudo $(which ufw) enable; ufw allow 22
+%%
+deny
+K=$(command -v kwriteconfig6); $K --file a --key b c
+%%
+deny
+for p in useradd userdel; do sudo $p x; done
+%%
+deny
+systemd-run --user bash 2026/2026-11-20/08-reader/up.sh
+%%
+deny
+S=2026/2026-11-20/08-reader/up.sh; bash $S
+%%
+deny
+cat 2026/2026-11-20/08-reader/up.sh | bash
+%%
+deny
+awk 'BEGIN { system("useradd x") }'
+%%
+deny
+parallel ufw allow ::: 22 80
+%%
+deny
+bash install.sh --prefix=~/.local
+%%
+deny
+python3 tools/install.py --to ~/.config/app
+%%
+deny
+bash -c 'apt install x' -- -s
+%%
+deny
+x='
+# note'; sudo apt install x
+%%
+deny
+awk '
+# it'"'"'s' f; sudo apt install x
+%%
+deny
+python3 -c "import os; os.unlink('@HOME@/.config/foo')"
+%%
+deny
+python3 - <<'E'
+import os
+os.chmod('/etc/foo', 0o600)
+E
+%%
+deny
+python3 - <<'E'
+import subprocess
+subprocess.run(["sudo", "useradd", "x"])
+E
+%%
+deny
+claude mcp add x -- bash -c "sudo apt install y"
+%%
+deny
+case $x in a) command kwriteconfig6 --file a --key b c ;; esac
+%%
+allow
+cp ~/.config/x/notes.txt ~/
+%%
+allow
+cp ~/.bashrc "$(mktemp -d)"/
+%%
+allow
+T=$(mktemp -d); cp ~/.bashrc ~/.claude/settings.json $T/
+%%
+allow
+cd $(mktemp -d) && cp ~/.config/app/x /tmp/y
+%%
+allow
+cat > notes.md <<'E'
+sudo apt install x
+E
+make test
+%%
+allow
+cat > notes.md <<'E'
+sudo apt install x
+E
+git add notes.md; git commit -m "Notes"; npm run lint
+%%
+allow
+echo 'run: sudo apt install x' | tee notes.md; bash test.sh
+%%
+allow
+grep -rn 'apt install' docs | sort | head; bash -n x.sh
+%%
+allow
+n=$(grep -c 'apt install' notes.txt); echo "$n"
+%%
+allow
+grep -q 'apt install' up.sh && ./test.sh > log.txt
+%%
+allow
+sed -n '/apt install/p' notes.txt | less
+%%
+allow
+export HOME=/tmp/trial; mkdir -p ~/.config/app; rm -rf $HOME/.local
+%%
+allow
+T=$(mktemp -d); export HOME=$T/home XDG_RUNTIME_DIR=$T/run; mkdir -p $HOME/.config; HOME="$HOME" ./x
+%%
+allow
+mkdir -p /tmp/t && export HOME=/tmp/t && rm -rf ~/.config/foo
+%%
+allow
+bash <<'E'
+export HOME=/tmp/trial
+rm -rf ~/.config/foo
+E
+%%
+allow
+command -v useradd kwriteconfig6; which ufw firewalld; type passwd; ls -l /usr/sbin/useradd
+%%
+allow
+[ -n "$(command -v kwriteconfig6)" ] && echo yes; if command -v useradd >/dev/null; then echo ok; fi
+%%
+allow
+for p in ufw useradd kwriteconfig6; do command -v $p; done
+%%
+allow
+systemctl is-enabled ufw firewalld; dpkg-query -W ufw plasma-firewall; apt list ufw gufw
+%%
+allow
+getent passwd; ssh host 'getent passwd x; ls'
+%%
+allow
+F=2026/2026-11-20/08-reader/up.sh; cat $F; bash -n "$F"; git add $F; git diff --cached -- $F
+%%
+allow
+cat > 2026/2026-11-20/08-reader/up.sh <<'E'
+kwriteconfig6 --file a --key b c
+E
+chmod +x 2026/2026-11-20/08-reader/up.sh; bash -n 2026/2026-11-20/08-reader/up.sh
+%%
+allow
+apt install -s x # only a simulation
+%%
+allow
+ls # later: useradd x, then ufw allow 22
+%%
+allow
+python3 loop.py test install-guide-trial -- python3 ~/.claude/skills/x/x.py; cat docs/install.md ~/.config/x
+%%
+allow
+python3 - <<'E'
+import subprocess
+if "useradd" in open("x.sh").read(): subprocess.run(["ls"])
+E
+%%
+more
+sysaudit status
+sudo apt install x
+%%
+more
+sysaudit show $(rm -rf ~/.config/foo)
+%%
+more
+sysaudit show `rm -rf ~/.config/foo`
+%%
+more
+sysaudit status > ~/.bashrc
+%%
+more
+gib status
+rm ~/.claude/projects/p/s.jsonl
+%%
+more
+sysaudit show <(rm -rf ~/.config/foo)
+%%
+more
+sysaudit mark 3 down "x"
+cp a ~/.config/x
+%%
+more
+sysaudit mark 3 down "$(rm -rf ~/.config/foo)
+second line"
+%%
+more
+sysaudit status # it's fine
+sudo apt install x
+%%
+allow
+sysaudit revert 3 "first line
+sudo apt install x was done by hand"
+%%
+allow
+sysaudit mark 3 down 'gone (apt remove x), see
+> ~/.bashrc and `useradd x`'
+%%
+allow
+sysaudit apply 3
+sysaudit mark 4 down "removed by hand (apt remove x)
+rm -rf ~/.config/foo too"
+%%
+allow
+sysaudit mark 3 down "two lines
+apt install x" > /dev/null
+%%
+allow
+sysaudit history > /tmp/h.txt
+%%
+allow
+sysaudit status
+sysaudit history
+ls /tmp
+%%
+allow
+sysaudit show \
+  3
+%%
+allow
+sysaudit status
+gib find apt install
+%%
+allow
+sysaudit show 3
+cat "$(sysaudit path 3)/up.sh"
+%%
+allow
+sysaudit status
+sysaudit find update-grub
+%%
+allow
+G=/opt/g/sysaudit
+$G new bash-alias
+cat > up.sh <<'E'
+printf 'x\n' >> "$HOME/.bashrc"
+E
+$G apply 0004
+%%
+allow
+S=~/code/gibraltar/sysaudit; d=$($S new x); cd "$d"
+cat > up.sh <<'E'
+sudo apt install -y x
+E
+"$S" apply 0005
+%%
+deny
+S=bash
+cat > up.sh <<'E'
+sudo apt install -y x
+E
+$S up.sh
+%%
+deny
+S=/opt/g/sysaudit; S=bash
+cat > up.sh <<'E'
+sudo apt install -y x
+E
+$S up.sh
+%%
+deny
+for S in sysaudit bash; do cat > up.sh <<'E'
+sudo apt install -y x
+E
+$S up.sh; done
+%%
+deny
+cat > up.sh <<'E'
+sudo apt install -y x
+E
+$S up.sh
+%%
+deny
+(S=/opt/g/sysaudit)
+cat > up.sh <<'E'
+sudo apt install -y x
+E
+$S bash up.sh
+%%
+deny
+false && S=/opt/g/sysaudit
+cat > up.sh <<'E'
+sudo apt install -y x
+E
+$S bash up.sh
+%%

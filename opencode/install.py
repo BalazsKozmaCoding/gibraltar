@@ -39,10 +39,11 @@ def install(project):
     new = read(SRC)
     if text != new:
         os.makedirs(os.path.dirname(t), exist_ok=True)
-        tmp = t + ".gibraltar.tmp"
+        t_file = os.path.realpath(t)  # a link stays a link
+        tmp = t_file + ".gibraltar.tmp"
         with open(tmp, "w") as f:
             f.write(new)
-        os.replace(tmp, t)
+        os.replace(tmp, t_file)
     print("guard installed for OpenCode:", t)
     print("OpenCode sessions in this project started from now on use it.")
 

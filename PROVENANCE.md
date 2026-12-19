@@ -5,9 +5,9 @@ repository, which is private: every release is one commit here, cut from one com
 
 | | |
 |---|---|
-| Version | 0.1 |
-| Date | 2026-11-30 |
-| Development commit | `87344140d752be571f321b259ae6b9168a681b76` |
+| Version | 0.2 |
+| Date | 2026-12-19 |
+| Development commit | `bdc81228ca0aaa65eef88a73e2bfb0d6f77587f4` |
 | Built with | releasecut 0.1.0 |
 
 Changes made here are carried over to the development repository and come back with the next

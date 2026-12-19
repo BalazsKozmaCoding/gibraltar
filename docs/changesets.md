@@ -7,7 +7,8 @@ prints it).
 
 ## The changeset folder
 
-`sysaudit new night-light` creates the next folder, filed under the day it was created:
+`sysaudit new night-light` creates the next folder, filed under the day it was created (a dev change,
+`new --dev`, goes below `dev/`, see [Two sets](#two-sets-system-and-dev)):
 
 ```
 2026/2026-03-09/0004-night-light/
@@ -27,7 +28,7 @@ prints it).
 | `supersedes` | id of an older changeset this one changes ([how](undo-and-changes.md#changing-an-applied-changeset)) |
 | `reverts` | id of the older changeset this one takes back; set by `sysaudit revert` ([how](undo-and-changes.md#revert-take-back-an-older-changeset)) |
 | `reversible` | `yes`; `partial` (the undo can't restore everything; README.md says what); `no` (no `down.sh`; applying needs `--irreversible`) |
-| `sudo` | `yes` if it needs root |
+| `sudo` | `yes` if it needs root; `up.sh` and `down.sh` then call `sudo` themselves |
 | `manual` | `yes` if it can only be done by hand, in a GUI |
 
 `up.sh` and `down.sh` run in the changeset folder. `SYSAUDIT_DATA` is the data folder and
@@ -40,6 +41,51 @@ One changeset is one thing you would undo as a whole. Changes that only make sen
 and the launcher fix it needs) are one changeset. A part that could break or be undone on its own is a
 separate changeset. Too big: the title needs an "and". Too small: undoing it alone leaves something
 half-working.
+
+## Two sets: system and dev
+
+Most changes are **system changes**. Some only install or update a tool you develop yourself; those are
+**dev changes**, kept apart so that the many versions of your own tools do not bury the system's
+history.
+
+A changeset is **dev** when undoing it only affects one of your own tools:
+
+- installing the tool, or a new version of it
+- its links, launcher (`.desktop`) and icon, its own user service or timer
+- links to it, such as an agent skill that points into its repository
+- registering it with another program, when the entry concerns only your tool: enabling it as a
+  window-manager script, a browser's native-messaging entry for it
+
+It is a **system** change when it changes anything that is not that tool's own, or how the machine
+behaves:
+
+- packages, `/etc`, sudo, firmware, devices (a phone, a TV)
+- other programs' services, settings and config files, desktop settings, the settings of coding
+  agents
+- sleep, lock, input, network or security, even when your own tool does it
+
+**Mixed or unsure: system.** For example, a changeset that installs your tool and also binds a global
+shortcut for it, or makes it restart another program's service, is a system change.
+
+```bash
+sysaudit new deep-sleep              # a system change: 2026/2026-03-09/0012-deep-sleep/
+sysaudit new --dev mytool-v2         # a dev change:    dev/2026/2026-03-09/0013-mytool-v2/
+sysaudit refile 13 system "it enables a system service too"   # move one to the other set
+```
+
+- **One numbering, one journal.** Both sets share the ids, so `requires=` and `supersedes=` can name
+  a changeset of the other set, in both directions.
+- **The folder is the set.** `refile` moves the folder (`git mv`, one journal entry); its id, journal
+  entries and CHECK hash stay. It refuses a changeset that is open (amended, or its last run failed),
+  another session's draft (`adopt` first), a folder with uncommitted edits, and a move that would break
+  a script's path to another changeset's folder (`../0011-x`, `$SYSAUDIT_DATA/2026/...`).
+  `refile --from <file> [--dry-run] "<why>"` moves a list of `<id> dev|system` lines in one commit.
+- **Each set has its own undo stack** ([how](undo-and-changes.md#two-stacks-system-and-dev)).
+- **Listings show system changes.** `status`, `history` and `recent` take `--dev` or `--all`; their last
+  line says how many dev changesets were left out. `find` and `show` cover both. The changelog lists
+  system changes only.
+- `apply` refuses a dev changeset with `sudo=yes` (it is a system change), and warns when its
+  `touches=` names paths outside your home folder.
 
 ## Root and manual changesets
 
@@ -79,8 +125,10 @@ set `open=dolphin` in `sysaudit.conf` (or `SYSAUDIT_OPEN`) for another program.
 ## All commands
 
 ```bash
-sysaudit status                 # every changeset: applied / reverted / pending, and the CHECK column
-sysaudit new night-light         # create the next changeset folder
+sysaudit status                 # every system changeset: applied / reverted / pending, and the CHECK
+                                # column (--dev: the dev changesets, --all: both)
+sysaudit new night-light         # create the next changeset folder (--dev: a dev change)
+sysaudit refile 4 dev "<why>"   # move a changeset to the other set (dev or system)
 sysaudit apply 4                # run up.sh and record it
 sysaudit undo 4                 # the newest changeset: run its down.sh and record it
 sysaudit revert 2 "lid stopped waking"   # an older changeset: a changeset on top that takes it back
@@ -92,8 +140,8 @@ sysaudit seal                   # record the contents of applied changesets from
 sysaudit adopt 7 "user agreed"  # take over a draft another session started
 sysaudit replay                 # new machine: apply every changeset in effect, in the order it took effect
 sysaudit log                    # recent journal entries
-sysaudit history 20             # the last 20 changesets: date, changeset, state, check, title
-sysaudit recent 7               # what changed in the last 7 days
+sysaudit history 20             # the last 20 changesets: date, changeset, state, check, title (--dev, --all)
+sysaudit recent 7               # what changed in the last 7 days (--dev, --all)
 sysaudit find printer           # changesets whose title, why, touches, README or notes mention the words
 sysaudit show 4                 # one changeset: settings, files, journal, the session that made it
 sysaudit path 4                 # print the changeset's folder

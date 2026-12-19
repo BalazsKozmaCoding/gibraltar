@@ -39,17 +39,14 @@ def load_settings():
 
 
 def save_settings(d):
-    os.makedirs(CLAUDE_DIR, exist_ok=True)
-    tmp = SETTINGS + ".sysaudit.tmp"
-    with open(tmp, "w") as f:
-        json.dump(d, f, indent=2)
-        f.write("\n")
-    os.replace(tmp, SETTINGS)
+    rules.write(SETTINGS, json.dumps(d, indent=2) + "\n")
 
 
 def is_ours(entry):
-    return any(GUARD in (h.get("command") or "") or "/claude/guard.py" in (h.get("command") or "") and ("sysaudit" in (h.get("command") or "") or "syschange" in (h.get("command") or ""))
-               for h in entry.get("hooks", []))
+    """This guard's entry, also one from a folder the tool was in before."""
+    commands = [h.get("command") or "" for h in entry.get("hooks", [])]
+    return any(GUARD in c or "/claude/guard.py" in c and any(n in c for n in ("gibraltar", "sysaudit", "syschange"))
+               for c in commands)
 
 
 def hook_present(d):
@@ -57,6 +54,7 @@ def hook_present(d):
 
 
 def install():
+    rules.refuse_unclosed(rules.default_file(), CLAUDE_MD)  # before anything is written
     d = load_settings()
     pre = d.setdefault("hooks", {}).setdefault("PreToolUse", [])
     pre[:] = [e for e in pre if not is_ours(e)]
@@ -67,10 +65,11 @@ def install():
     rules.put_block(CLAUDE_MD, "@" + rules_file)
     print("guard installed: hook in", SETTINGS)
     print("rules in", rules_file + ", imported by", CLAUDE_MD)
-    print("Claude Code sessions started from now on use it.")
+    print("Start Claude Code again: the rules are read when a session starts, and only then is the guard sure to work.")
 
 
 def uninstall():
+    rules.refuse_unclosed(CLAUDE_MD)  # before anything is written
     d = load_settings()
     pre = d.get("hooks", {}).get("PreToolUse")
     if pre is not None:
@@ -89,7 +88,10 @@ def uninstall():
 def status():
     print("hook:  ", "installed" if hook_present(load_settings()) else "not installed", f"({SETTINGS})")
     body = rules.block_body(CLAUDE_MD)
-    if body is None:
+    pair = rules.unclosed(rules.read(CLAUDE_MD))
+    if pair:
+        state = f"broken: the line {pair[1]} is missing"
+    elif body is None:
         state = "not installed"
     elif body.startswith("@") and "\n" not in body:
         state = f"installed (imports {body[1:]})"

@@ -111,7 +111,8 @@ person who wants to know what is asked of them).
 ### Installing gibraltar
 
 Installing gibraltar is a change to the machine too, so it is recorded as changesets, starting with the
-first one.
+first one. It needs `git` and `python3` (Arch: `python`). The same steps with every file's content, for Debian,
+Fedora and Arch, the check at the end, updating and removing: [Installing and updating](docs/install.md).
 
 1. Ask the user where the data folder should be. Suggest `~/code/gibraltar-records`, next to the
    tool; it should stay private and becomes a git repository. Then:
@@ -124,14 +125,17 @@ first one.
    In a terminal, `sysaudit init` without a folder asks the same question itself (Enter accepts
    the suggestion); with no terminal it stops and says to ask the user.
 
-2. First changeset, `~/code/gibraltar/sysaudit new gibraltar`: `up.sh` clones the repository if it is
+2. First changeset, `~/code/gibraltar/sysaudit new gibraltar-command`: `up.sh` clones the repository if it is
    missing, links the three command names (`sysaudit`, `gib`, `gibraltar`) into `~/.local/bin`
    and runs `sysaudit init` with the data folder; `down.sh` removes the links. Apply it.
 3. Next changeset, the rules and the guard: `up.sh` runs `sysaudit guard install` (Claude Code) or
    `sysaudit guard install opencode <project>` (OpenCode, see [Coding agents](docs/agents.md#opencode)),
-   `down.sh` the matching `uninstall`.
+   `down.sh` the matching `uninstall`. While `~/.local/bin` is not on the PATH, write
+   `~/code/gibraltar/sysaudit` instead of `sysaudit`, also in the scripts.
 4. Optional changeset: `sysaudit skills install` (`/gib` and `/gibraltar` in Claude Code) and, for
    OpenCode, `sysaudit skills install opencode`; the matching `uninstall` in `down.sh`.
+5. Ask the user to end this session and start the agent again: the rules are read when a session
+   starts, and only then is the guard sure to work.
 
 On a new machine, `SYSAUDIT_DIR=<data folder> ~/code/gibraltar/sysaudit replay` applies every changeset
 again, these included. What the install adds to the machine:
@@ -153,12 +157,15 @@ Every change to the machine outside a repo is a changeset. The full rules are in
 puts them into the agent's instruction file. In short:
 
 1. `sysaudit new <name>`, then fill in `step.conf` (title, why, the exact files in `touches`,
-   `reversible`, `sudo`), `up.sh` (safe to run twice) and `down.sh`.
+   `reversible`, `sudo`), `up.sh` (safe to run twice) and `down.sh`. Installing or updating a tool
+   you develop yourself is a dev change: `sysaudit new --dev <name>`
+   ([two sets](docs/changesets.md#two-sets-system-and-dev)).
 2. `sysaudit apply <id>`, as a command of its own. Test the undo once: `sysaudit undo <id>`, then
    `sysaudit apply <id>`.
 3. A changeset that needs root: write it, then ask the user to run `sysaudit apply <id>` in a terminal.
    An irreversible changeset needs the user's explicit OK before `--irreversible`.
-4. Only the top of the stack changes. `sysaudit undo <id>` takes back the newest changeset; an older
+4. Only the top of the stack changes (one stack for system changes, one for dev changes).
+   `sysaudit undo <id>` takes back the newest changeset of its set; an older
    one is taken back by a changeset on top, `sysaudit revert <id> "<why>"`
    ([how](docs/undo-and-changes.md#revert-take-back-an-older-changeset)).
 5. Never edit `journal.tsv`, an applied changeset, or the data folder's git history. To change the
@@ -173,12 +180,13 @@ whichever they remember best. The main commands:
 
 | Command | What it does |
 |---|---|
-| `sysaudit status` | every changeset: applied, reverted or pending on this machine |
-| `sysaudit new <name>` | create the next changeset folder |
+| `sysaudit status` | every system changeset: applied, reverted or pending on this machine (`--dev`, `--all`) |
+| `sysaudit new <name>` | create the next changeset folder (`--dev` for a dev change) |
 | `sysaudit apply <id>` | run the changeset's `up.sh` and record it |
 | `sysaudit undo <id>` | take back the newest changeset: run its `down.sh` and record it |
 | `sysaudit revert <id> "<why>"` | take back an older changeset with a new changeset on top |
-| `sysaudit rewind <id>` | undo everything applied after `<id>`, newest first |
+| `sysaudit rewind <id>` | undo everything of its set applied after `<id>`, newest first |
+| `sysaudit refile <id> dev\|system "<why>"` | move a changeset to the other set |
 | `sysaudit recent [days]` | what changed lately |
 | `sysaudit find <words>` | search the changesets |
 | `sysaudit show [<id>]` | one changeset in detail, with the session that made it |
@@ -196,6 +204,8 @@ look for ways around it. What it stops: [Coding agents](docs/agents.md#what-the-
 
 ### Documentation
 
+- [Installing and updating](docs/install.md): the install step by step, updating from an earlier version and what
+  is new, removing it.
 - [Changesets](docs/changesets.md): the changeset folder, ids, how much goes into one changeset, root and manual changesets,
   all commands.
 - [Undo and changing a changeset](docs/undo-and-changes.md): undo, rewind, changing an applied changeset,

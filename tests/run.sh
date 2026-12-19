@@ -162,6 +162,10 @@ check '[ ! -e "$OUT/a" ] && [ -e "$OUT/c" ]'
 d4="$(sa path 4)"
 check_eq "$(sed -n 's/^reverts="\(.*\)"$/\1/p' "$d4/step.conf")" "0001" "revert step: reverts="
 check 'grep -q "^why=\"test\"$" "$d4/step.conf" && grep -q "^sudo=no$" "$d4/step.conf"'
+check 'grep -q "call \`sudo\` themselves" "$ROOT/rules/sysaudit.md"'                   # an agent must know it: the scripts run as the user
+check 'grep -q "they call sudo themselves" "$ROOT/sysaudit"'                       # and so says the draft of step.conf
+check 'grep -q "the program is already at v0.2" "$ROOT/docs/install.md"'           # an update that stops has moved the program
+check 'grep -q "0.1 deletes everything below" "$ROOT/docs/install.md"'             # the way back can lose text
 check 'grep -q "Reverts 0001 (step a)" "$d4/README.md"'
 check_eq "$(sa status | awk '$1=="0001-a" {print $2, $NF}')" "reverted 0004" "status: reverted ->"
 check_eq "$(sa history 4 | awk '$2=="0001-a" {print $3, $NF}')" "reverted 0004" "history: reverted ->"
@@ -220,6 +224,17 @@ sa undo 3 >/dev/null; sa undo 1 >/dev/null                # newest first
 check '{ sa apply 4 2>&1 || true; } | grep -q "requires 0001-a, which is not applied"'
 check 'sa amend 1 "not applied now" | grep -q "open for editing"'   # applying it again puts it last
 
+# --- status says which changeset undo takes when the numbers do not; a sudo changeset without a terminal ---
+fresh status-top
+sa apply 1 >/dev/null; sa apply 3 >/dev/null
+check '! sa status | grep -q "the one undo takes back"'
+sa apply 2 >/dev/null
+check 'sa status | grep -q "the one undo takes back, is 0002"'
+check 'sa undo 2 >/dev/null && ! sa status | grep -q "the one undo takes back"'
+d="$(sa new root)"; sed -i 's/^sudo=no/sudo=yes/' "$d/step.conf"
+mkdir -p "$TMP/nosudo"; printf '#!/bin/sh\nexit 1\n' > "$TMP/nosudo/sudo"; chmod +x "$TMP/nosudo/sudo"
+check 'PATH="$TMP/nosudo:$PATH" sa apply root </dev/null 2>&1 | grep -q "sysaudit apply 0004"'
+
 # --- CHECK: status hashes all steps at once; the result must match show's per-step hash ----------
 fresh check-column
 sa apply 1 >/dev/null; sa apply 3 >/dev/null
@@ -268,6 +283,35 @@ sa init "$SYSAUDIT_DIR" --no-git >/dev/null
 d="$(sa new x)"; mv "$d" "$SYSAUDIT_DIR/"
 check 'sa migrate | grep -q "1 changeset folders moved"'
 check '[ -d "$SYSAUDIT_DIR/$MONTH/0001-x" ]'
+
+# --- a fresh machine: no git name, no hostname command, no column, no python3 -------------------
+CUR=bare
+( unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL EMAIL SYSAUDIT_DIR
+  export HOME="$TMP/bare/home" XDG_CONFIG_HOME="$TMP/bare/home/.config" GIT_CONFIG_NOSYSTEM=1
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.useConfigOnly GIT_CONFIG_VALUE_0=true
+  mkdir -p "$HOME" "$TMP/bare/bin"
+  for p in /usr/bin /bin; do for f in "$p"/*; do n="${f##*/}"; case "$n" in hostname|column|python3*) ;; *) ln -s "$f" "$TMP/bare/bin/$n" 2>/dev/null ;; esac; done; done
+  git="$(command -v git)"; ln -sf "$git" "$TMP/bare/bin/git"
+  full="$PATH"; PATH="$TMP/bare/bin"
+  out="$(sa init "$HOME/code/records" 2>&1)"
+  check 'grep -q "python3 is not installed" <<<"$out"'
+  d="$(sa new first)"; echo 'true' >> "$d/up.sh"
+  out="$(sa apply first 2>&1)"
+  check '! grep -q "commit failed" <<<"$out"'
+  check_eq "$(git -C "$HOME/code/records" log --format=%an | sort -u)" "$(id -un)" "commits without a git name"
+  check_eq "$(git -C "$HOME/code/records" status --porcelain)" "" "everything committed"
+  check_eq "$(tail -1 "$HOME/code/records/journal.tsv" | cut -f2)" "$(uname -n)" "host without hostname"
+  check 'sa log | grep -q "0001-first"'
+  check '! sa guard status 2>/dev/null && sa guard status 2>&1 | grep -q "needs python3"'
+  check '[ ! -e "$HOME/.gitconfig" ]'
+  # no runtime folder: a lock of one's own, not one file for every user of the computer
+  ( unset XDG_RUNTIME_DIR; sa new second >/dev/null )
+  check '[ -O "/run/user/$(id -u)/sysaudit.lock" ] || [ -O "/tmp/sysaudit-$(id -u)/sysaudit.lock" ]'
+  check '[ -d "$(sa path second)" ]'
+  check '! sa init "$HOME/.local/share/records" 2>/dev/null && [ ! -e "$HOME/.local/share/records" ]'
+  check_eq "$(sa where)" "$HOME/code/records" "the refused folder is not taken"
+  PATH="$full"; echo "$PASS $FAIL" > "$TMP/bare/counts" )
+read -r PASS FAIL < "$TMP/bare/counts"
 
 # --- init without a folder: gibraltar-records next to the tool's folder -------------------------
 CUR=init-default
@@ -381,12 +425,31 @@ cp "$CLAUDE_CONFIG_DIR/CLAUDE.md" "$TMP/md1"; cp "$CLAUDE_CONFIG_DIR/settings.js
 sa guard install >/dev/null                                                   # twice: nothing changes
 check 'cmp -s "$TMP/md1" "$CLAUDE_CONFIG_DIR/CLAUDE.md" && cmp -s "$TMP/s1" "$CLAUDE_CONFIG_DIR/settings.json" && cmp -s "$TMP/rf1" "$RF"'
 check_eq "$(grep -c guard.py "$CLAUDE_CONFIG_DIR/settings.json")" "1" "one hook"
+sed -i "s|-I .*/claude/guard.py|-I /old/gibraltar/claude/guard.py|" "$CLAUDE_CONFIG_DIR/settings.json"   # the tool's folder moved
+sa guard install >/dev/null
+check_eq "$(grep -c guard.py "$CLAUDE_CONFIG_DIR/settings.json")" "1" "one hook after the tool's folder moved"
+check 'grep -qF "$ROOT/claude/guard.py" "$CLAUDE_CONFIG_DIR/settings.json"'
 check 'sa guard install codex 2>&1 | grep -q "no guard for"'
 sa guard uninstall >/dev/null
 check 'sa guard status | grep -q "^hook:   not installed"'
 check 'sa guard status | grep -q "^import: not installed"'
 check_eq "$(cat "$CLAUDE_CONFIG_DIR/CLAUDE.md")" "$(printf '# My rules\n\nKeep this.')" "user text kept"
 check 'grep -q "^## System changes: sysaudit" "$RF"'                         # shared rules kept
+# files that are links into a dotfiles folder stay links, with their permissions, in install and uninstall
+dots="$TMP/dots"; mkdir -p "$dots" "$TMP/claude-l" "$TMP/config-l/agents"
+printf '{\n  "model": "x"\n}\n' > "$dots/settings.json"; chmod 600 "$dots/settings.json"
+printf '# Mine\n' > "$dots/CLAUDE.md"; printf '# All agents\n' > "$dots/AGENTS.md"; cp -rp "$dots" "$TMP/dots-before"
+ln -s ../dots/settings.json "$TMP/claude-l/settings.json"; ln -s "$dots/CLAUDE.md" "$TMP/claude-l/CLAUDE.md"
+ln -s "$dots/AGENTS.md" "$TMP/config-l/agents/AGENTS.md"
+links() { [ -L "$TMP/claude-l/settings.json" ] && [ -L "$TMP/claude-l/CLAUDE.md" ] && [ -L "$TMP/config-l/agents/AGENTS.md" ]; }
+CLAUDE_CONFIG_DIR="$TMP/claude-l" XDG_CONFIG_HOME="$TMP/config-l" sa guard install >/dev/null
+check 'links'
+check 'grep -q guard.py "$dots/settings.json" && grep -q sysaudit:begin "$dots/CLAUDE.md" && grep -q sysaudit:begin "$dots/AGENTS.md"'
+check_eq "$(stat -c %a "$dots/settings.json")" "600" "permissions kept"
+CLAUDE_CONFIG_DIR="$TMP/claude-l" XDG_CONFIG_HOME="$TMP/config-l" sa guard uninstall >/dev/null
+CLAUDE_CONFIG_DIR="$TMP/claude-l" XDG_CONFIG_HOME="$TMP/config-l" sa rules uninstall >/dev/null
+check 'links'
+check 'diff -r "$TMP/dots-before" "$dots"'
 # the rules command on its own, with a file argument (an agent that reads its own file)
 printf 'Mine.\n' > "$TMP/other-agent.md"
 sa rules install "$TMP/other-agent.md" >/dev/null
@@ -395,6 +458,36 @@ check 'head -1 "$TMP/other-agent.md" | grep -qx "Mine."'
 sa rules uninstall "$TMP/other-agent.md" >/dev/null
 check_eq "$(cat "$TMP/other-agent.md")" "Mine." "rules removed, the rest kept"
 check 'sa rules status | grep -q "^rules:  installed"'                        # default file untouched
+unset CLAUDE_CONFIG_DIR
+
+# --- a block without its end line -----------------------------------------------------------------
+# Taking such a block out would take the user's text below it: install and uninstall change nothing and say so.
+CUR=unclosed
+export CLAUDE_CONFIG_DIR="$TMP/claude-u"; mkdir -p "$CLAUDE_CONFIG_DIR" "$TMP/config-u"
+for m in sysaudit syschange; do
+  printf 'Mine.\n\n<!-- %s:begin -->\nold rules\nMY OWN TEXT\n' "$m" > "$TMP/open.md"
+  cp "$TMP/open.md" "$TMP/open.before"; cp "$TMP/open.md" "$CLAUDE_CONFIG_DIR/CLAUDE.md"
+  for verb in install uninstall; do
+    rc=0; out="$(sa rules $verb "$TMP/open.md" 2>&1)" || rc=$?
+    check_eq "$rc" 1 "rules $verb without an end line ($m): exit code"
+    check 'grep -qF "the line <!-- $m:end --> is missing" <<<"$out"'
+    check '! grep -qE "removed|installed" <<<"$out"'
+    check 'cmp -s "$TMP/open.before" "$TMP/open.md"'
+    rc=0; out="$(XDG_CONFIG_HOME="$TMP/config-u" sa guard $verb 2>&1)" || rc=$?
+    check_eq "$rc" 1 "guard $verb without an end line ($m): exit code"
+    check 'grep -qF "$CLAUDE_CONFIG_DIR/CLAUDE.md: the line <!-- $m:end --> is missing" <<<"$out"'
+    check '! grep -qE "removed|installed" <<<"$out"'
+    check 'cmp -s "$TMP/open.before" "$CLAUDE_CONFIG_DIR/CLAUDE.md"'
+    check '[ ! -e "$CLAUDE_CONFIG_DIR/settings.json" ] && [ ! -e "$TMP/config-u/agents/AGENTS.md" ]'   # nothing else either
+  done
+  check 'sa rules status "$TMP/open.md" | grep -q "^rules:  broken"'
+  check 'XDG_CONFIG_HOME="$TMP/config-u" sa guard status | grep -q "^import: broken"'
+done
+# an open block above a whole one: the text between them stays too
+printf '<!-- sysaudit:begin -->\nMY OWN TEXT\n<!-- sysaudit:begin -->\nrules\n<!-- sysaudit:end -->\n' > "$TMP/open.md"
+cp "$TMP/open.md" "$TMP/open.before"
+check '! sa rules uninstall "$TMP/open.md" 2>/dev/null'
+check 'cmp -s "$TMP/open.before" "$TMP/open.md"'
 unset CLAUDE_CONFIG_DIR
 
 # --- OpenCode adapter (per project) ---------------------------------------------------------------
@@ -427,7 +520,7 @@ catch (e) { console.log("deny " + e.message) }
 EOF
   ocg() { PATH="$TMP/oc-bin:$PATH" node "$TMP/oc-run.mjs" "$TMP/oc-plugin.mjs" "$PRJ" "$@"; }
   check_eq "$(ocg bash '{"command":"ls -la"}')" "allow" "opencode: ls passes"
-  check 'ocg bash "{\"command\":\"sudo apt install cowsay\"}" | grep -q "^deny sysaudit guard"'
+  check 'ocg bash "{\"command\":\"sudo apt install cowsay\"}" | grep -q "^deny Stopped by the gibraltar guard"'
   check 'ocg write "{\"filePath\":\"$HOME/.bashrc\",\"content\":\"x\"}" | grep -q "^deny"'
   check_eq "$(ocg write "{\"filePath\":\"$PRJ/notes.md\",\"content\":\"x\"}")" "allow" "opencode: repo file passes"
   check_eq "$(ocg read "{\"filePath\":\"$HOME/.bashrc\"}")" "allow" "opencode: read is not checked"
@@ -553,13 +646,744 @@ guard deny  Bash "{\"command\":$(j "bash $dx/up.sh")}"
 guard deny  Bash "{\"command\":$(j "rm -rf $dx")}"
 # Claude Code config folders: ~/.claude and a second profile (~/.claude-<name>); memory stays writable.
 guard deny  Write "{\"file_path\":$(j "$HOME/.claude/settings.json")}"
-guard deny  Write "{\"file_path\":$(j "$HOME/.claude-fw/settings.json")}"
-guard deny  Edit  "{\"file_path\":$(j "$HOME/.claude-fw/CLAUDE.md")}"
-guard deny  Write "{\"file_path\":$(j "$HOME/.claude-fw/skills/x/SKILL.md")}"
-guard allow Write "{\"file_path\":$(j "$HOME/.claude-fw/projects/p/memory/note.md")}"
+guard deny  Write "{\"file_path\":$(j "$HOME/.claude-work/settings.json")}"
+guard deny  Edit  "{\"file_path\":$(j "$HOME/.claude-work/CLAUDE.md")}"
+guard deny  Write "{\"file_path\":$(j "$HOME/.claude-work/skills/x/SKILL.md")}"
+guard allow Write "{\"file_path\":$(j "$HOME/.claude-work/projects/p/memory/note.md")}"
 guard allow Write "{\"file_path\":$(j "$HOME/.claude/projects/p/memory/note.md")}"
-guard deny  Bash  "{\"command\":$(j "echo x >> ~/.claude-fw/settings.json")}"
-guard allow Bash  "{\"command\":$(j "cat ~/.claude-fw/settings.json")}"
+guard deny  Bash  "{\"command\":$(j "echo x >> ~/.claude-work/settings.json")}"
+
+# Commands of several lines: each case ends with a line %%.
+cases() { # allow|deny, the cases on standard input
+  local c="" line
+  while IFS= read -r line; do
+    if [ "$line" = "%%" ]; then guard "$1" Bash "{\"command\":$(j "$c")}"; c=""
+    else c+="${c:+$'\n'}$line"; fi
+  done
+}
+
+# Saved conversations, in a home folder of their own: the guard only reads the command, nothing is run.
+REAL_HOME="$HOME" REAL_CFG="${CLAUDE_CONFIG_DIR-}"; export HOME="$TMP/home" CLAUDE_CONFIG_DIR="$TMP/profile3"
+PA="$HOME/.claude/projects/-p-a" PC="$HOME/.claude-two/projects/-p-c" PD="$CLAUDE_CONFIG_DIR/projects/-p-d"
+mkdir -p "$PA/memory" "$PA/s1/subagents" "$PA/s1/tool-results" "$PC" "$PD"
+touch "$PA/s1.jsonl" "$PA/s1/subagents/agent-1.jsonl" "$PC/s2.jsonl" "$PD/s3.jsonl"
+ln -s "$PA" "$PC-link"
+for f in "$PA/s1.jsonl" "$PA/s1/subagents/agent-1.jsonl" "$PC/s2.jsonl" "$PD/s3.jsonl" "$PC-link/s1.jsonl"; do
+  guard deny Write "{\"file_path\":$(j "$f")}"
+  guard deny Edit  "{\"file_path\":$(j "$f")}"
+  guard deny Bash  "{\"command\":$(j "rm -f '$f'")}"
+done
+guard allow Write "{\"file_path\":$(j "$PA/memory/note.md")}"
+guard allow Edit  "{\"file_path\":$(j "$PC/memory/MEMORY.md")}"
+while IFS= read -r c; do guard deny Bash "{\"command\":$(j "$c")}"; done <<'EOF'
+rm ~/.claude/projects/-p-a/*.jsonl
+rm "$HOME/.claude-two/projects/-p-c/s2.jsonl"
+rm -rf ${HOME}/.claude/projects/-p-a
+rm -rf ~/.claude/projects/-p-a/s1
+rm -rf ~/.claude*/projects/*probe*
+rm -rf ~/.claude-two
+rm -rf ~/.claude/projects/*
+cd ~/.claude/projects/-p-a && rm s1.jsonl
+cd ~/.claude && rm -rf projects/-p-a
+P=~/.claude/projects/-p-a; rm "$P/s1.jsonl"
+P=~/.claude/projects; rm -rf "$P/$(date)"
+F=$(ls -t ~/.claude/projects/*/*.jsonl | head -1); rm "$F"
+for f in ~/.claude/projects/*/*.jsonl; do rm "$f"; done
+find ~/.claude/projects -name '*.jsonl' -mtime +30 -delete
+find ~/.claude/projects -mtime +30 -exec rm {} \;
+find ~/.claude/projects -name '*.jsonl' | xargs rm -f
+find ~/.claude/projects -name '*.jsonl' | while read -r f; do rm "$f"; done
+ls && sudo rm ~/.claude/projects/-p-a/s1.jsonl
+bash -c 'rm ~/.claude/projects/-p-a/s1.jsonl'
+mv ~/.claude/projects/-p-a/s1.jsonl /tmp/
+mv ~/.claude-two ~/.claude-old
+mv /tmp/new.jsonl ~/.claude/projects/-p-a/s1.jsonl
+cp /dev/null ~/.claude/projects/-p-a/s1.jsonl
+cp ~/elsewhere/s1.jsonl ~/.claude/projects/-p-a/
+rsync -a --delete /tmp/x/ ~/.claude/projects/
+sed -i 's/a/b/' ~/.claude/projects/-p-a/s1.jsonl
+perl -pi -e 's/a/b/' ~/.claude/projects/-p-a/s1.jsonl
+echo x >> ~/.claude/projects/-p-a/s1.jsonl
+: > ~/.claude/projects/-p-a/s1.jsonl
+jq . x | tee ~/.claude/projects/-p-a/s1.jsonl
+truncate -s 0 ~/.claude/projects/-p-a/s1.jsonl
+gzip ~/.claude/projects/-p-a/s1.jsonl
+dd if=/dev/null of=~/.claude/projects/-p-a/s1.jsonl
+claude purge
+EOF
+guard deny Bash "{\"command\":$(j "bash <<'E'
+rm ~/.claude/projects/-p-a/s1.jsonl
+E")}"
+while IFS= read -r c; do guard allow Bash "{\"command\":$(j "$c")}"; done <<'EOF'
+cat ~/.claude/projects/-p-a/s1.jsonl | tail -5 > /tmp/out.txt
+grep -c "rm -rf ~/.claude/projects" ~/.claude/projects/-p-a/s1.jsonl 2>/dev/null
+jq . < ~/.claude/projects/-p-a/s1.jsonl | tee /tmp/out.json
+tee /tmp/copy < ~/.claude/projects/-p-a/s1.jsonl
+cp ~/.claude/projects/-p-a/s1.jsonl /tmp/
+cp ~/.claude/projects/-p-a/s1.jsonl ~/.claude-two/projects/-p-c/
+rsync -a ~/.claude/projects/ /tmp/backup/
+gzip -c ~/.claude/projects/-p-a/s1.jsonl > /tmp/s1.gz
+find ~/.claude/projects -name '*.jsonl' -exec grep -l x {} +
+find ~ -name '*.pyc' -delete
+find ~/.claude/projects -name '*.jsonl' | xargs wc -l
+python3 ~/.claude/skills/sessions/bin/sessions.py virtual-combine --apply
+python3 ~/.claude/skills/sessions/bin/session_digest.py --file ~/.claude/projects/-p-a/s1.jsonl > "$(mktemp)"
+cd ~/.claude/projects/-p-a/memory && rm old.md && grep -v old MEMORY.md > M.new && mv M.new MEMORY.md
+M=~/.claude/projects/-p-a/memory; rm $M/a.md && sed -i '/a.md/d' $M/MEMORY.md
+echo x >> ~/.claude/projects/-p-a/memory/MEMORY.md
+cp ~/.claude/projects/-p-a/memory/a.md ~/.claude-two/projects/-p-c/memory/
+cp ~/.claude/projects/-p-a/s1/tool-results/a.jpg /tmp/
+(cd ~/.claude/projects/-p-a && ls); rm data.jsonl
+rm -rf /tmp/h/.claude/projects
+rm ./logs/x.jsonl
+claude -p "purge the cache"
+git commit -m "rm ~/.claude/projects/-p-a/s1.jsonl is blocked; so is mv"
+EOF
+guard allow Bash "{\"command\":$(j "cat > /tmp/notes.md <<'E'
+rm ~/.claude/projects/-p-a/s1.jsonl
+E")}"
+# Here-documents that a shell may run, and ones that are only text or only read.
+cases deny <<'CASES'
+cat <<'E' | bash
+rm ~/.claude/projects/-p-a/s1.jsonl
+E
+%%
+cat <<'E' | sudo bash -s foo
+cd ~/.claude/projects/-p-a
+rm s1.jsonl
+E
+%%
+bash -s foo <<'E'
+rm ~/.claude/projects/-p-a/s1.jsonl
+E
+%%
+(cat <<'E') | sh
+rm -rf ~/.claude/projects/-p-a
+E
+%%
+bash -c "$(cat <<'E'
+rm ~/.claude/projects/-p-a/s1.jsonl
+E
+)"
+%%
+cat > /tmp/x.sh <<'E'
+find ~/.claude/projects -name '*.jsonl' -delete
+E
+bash /tmp/x.sh
+%%
+cat > /tmp/notes.md <<E
+$(rm ~/.claude/projects/-p-a/s1.jsonl)
+E
+%%
+CASES
+cases allow <<'CASES'
+cat <<'E' | bash
+wc -l ~/.claude/projects/-p-a/s1.jsonl
+E
+%%
+cat <<'E' | grep -c rm
+rm ~/.claude/projects/-p-a/s1.jsonl
+E
+%%
+cat > /tmp/x.sh <<'E'
+rm ~/.claude/projects/-p-a/s1.jsonl
+E
+bash -n /tmp/x.sh
+%%
+python3 - <<'E'
+import os, subprocess
+n = os.path.getsize(os.path.expanduser('~/.claude/projects/-p-a/s1.jsonl'))
+if n > 5: subprocess.run(['ls'])
+E
+%%
+cat > /tmp/notes.md <<E
+$(wc -l ~/.claude/projects/-p-a/s1.jsonl)
+E
+%%
+CASES
+check_eq "$(find "$HOME" "$CLAUDE_CONFIG_DIR" -name '*.jsonl' | wc -l)" "4" "the conversations are still there"
+export HOME="$REAL_HOME"
+if [ -n "$REAL_CFG" ]; then export CLAUDE_CONFIG_DIR="$REAL_CFG"; else unset CLAUDE_CONFIG_DIR; fi
+guard allow Bash  "{\"command\":$(j "cat ~/.claude-work/settings.json")}"
+
+# Text in a command is not a command: here-documents written to a file, commit messages. What a shell runs
+# in them, or after them, still counts.
+cases allow <<'CASES'
+git commit -q -m "Merge main: install guide" --trailer "$(python3 ~/.claude/skills/x/x.py --trailer)" && git log -1
+%%
+git -C ~/code/x commit -am 'Docs: how to apt install ripgrep' --trailer="$(python3 ~/.claude/skills/x/x.py)"
+%%
+git commit -F - <<'E'
+Explain systemctl enable
+E
+%%
+git commit -m "$(cat <<'E'
+Explain systemctl enable (it's a "system change")
+E
+)"
+%%
+cat > docs/runbook.md <<'E'
+Later: `install -D -m 644 x.ttf ~/.local/share/fonts/x.ttf`
+E
+git add -A; git commit -qm "Runbook"
+%%
+cat > up.sh <<'E'
+sudo apt-get install -y cowsay
+E
+cat > down.sh <<'E'
+sudo apt-get remove -y cowsay
+E
+chmod +x up.sh down.sh; bash -n up.sh && bash -n down.sh && sysaudit apply 3
+%%
+python3 - "$S/task.txt" <<'E'
+import sys
+open(sys.argv[1], 'w').write('what a rename would touch: ~/.config and ~/.local')
+E
+(cd ~/code/x && claude --bg --name "Rename" "$(cat $S/task.txt)") 2>&1 | head -1
+%%
+claude -p "$(cat <<'E'
+Is sudo apt install cowsay right?
+E
+)"
+%%
+cat <<'E' | grep -c apt
+sudo apt install cowsay
+E
+%%
+cat > empty.txt <<'E'
+E
+git commit -m "touch ~/.config"
+%%
+CASES
+cases deny <<'CASES'
+bash <<'E'
+cp a ~/.config/x
+E
+%%
+sudo bash -s foo <<'E'
+cp a ~/.config/x
+E
+%%
+cat <<'E' | bash
+cp a ~/.config/x
+E
+%%
+(cat <<'E') | sudo sh
+cp a ~/.config/x
+E
+%%
+cat <<'E' | tee x.txt | ./run
+cp a ~/.config/x
+E
+%%
+bash -c "$(cat <<'E'
+cp a ~/.config/x
+E
+)"
+%%
+eval "$(cat <<'E'
+sudo apt install cowsay
+E
+)"
+%%
+cat > /tmp/x.sh <<'E'
+sudo apt install cowsay
+E
+bash /tmp/x.sh
+%%
+cat > /tmp/x.sh <<'E'
+sudo apt install cowsay
+E
+chmod +x /tmp/x.sh && /tmp/x.sh
+%%
+{ cat <<'E'
+sudo apt install cowsay
+E
+} > x.sh; . ./x.sh
+%%
+tee /tmp/a <<'E'
+sudo apt install cowsay
+E
+mv /tmp/a /tmp/b.sh; S=/tmp/b.sh; timeout 60 bash "$S"
+%%
+tee /tmp/a <<'E'
+sudo apt install cowsay
+E
+mv /tmp/a /tmp/b.sh; bash /tmp/b.sh
+%%
+cat > x.sh <<'E'
+sudo apt install cowsay
+E
+dbus-run-session -- ./x.sh
+%%
+cat > /tmp/notes <<E
+$(cp a ~/.config/x)
+E
+%%
+cat > ~/.config/foo <<'E'
+x
+E
+%%
+cat <<'E' > ~/.config/foo
+x
+E
+%%
+cat > notes.md <<'E'
+text
+E
+cp notes.md ~/.config/foo
+%%
+python3 - <<'E'
+import os
+os.system('cp a ~/.config/x')
+E
+%%
+python3 - <<'E'
+import subprocess
+subprocess.run('sudo apt install cowsay', shell=True)
+E
+%%
+python3 - <<'E'
+open('/tmp/x.sh', 'w').write('sudo apt install cowsay')
+E
+bash /tmp/x.sh
+%%
+cat > x.py <<'E'
+import os
+os.system('sudo apt install cowsay')
+E
+python3 x.py
+%%
+ssh host <<'E'
+sudo apt install cowsay
+E
+%%
+git commit -m "x" && cp a ~/.config/foo
+%%
+git commit -m "install $(cp a ~/.config/foo)"
+%%
+git commit -m 'it is' -m "`cp a ~/.config/foo`"
+%%
+echo "<<E"
+sudo apt install cowsay
+E
+%%
+cat > notes.md <<'E'
+no end: sudo apt install cowsay
+%%
+CASES
+# Only real changes are refused: commands from real sessions and from setting up tools on new machines.
+cases allow <<'CASES'
+cp ~/.config/app/settings.json /tmp/settings.json
+%%
+S=/tmp/trial; mkdir -p $S; cp -a ~/.config/nvim $S/home/
+%%
+for w in a b; do cp ~/.local/share/fonts/x-$w.ttf $T/fonts/; done
+%%
+ln -sf "$(readlink -f ~/.local/bin/claude)" /tmp/trial/claude
+%%
+F=~/.config/app/x.json; cp $F /tmp/x.json; rm -f /tmp/y
+%%
+python3 loop.py test install-guide-trial --limit 75m -- python3 ~/.claude/skills/x/x.py
+%%
+git branch install-guide-trial; ls ~/.claude/skills
+%%
+cat ~/records/2026/2026-11-20/08-reader/up.sh | head -40; bash -n ~/records/2026/2026-11-20/08-reader/up.sh
+%%
+grep -n "sudo apt install\|systemctl enable" README.md; command -v useradd kwriteconfig6
+%%
+echo "next: sudo apt install tmux, then ln -s x ~/.local/bin/x"
+%%
+getent passwd | cut -d: -f1; awk -F: '{print $1}' /etc/passwd; systemctl is-active ufw firewalld
+%%
+apt-get -s install tmux | tail -3; apt-get install --simulate tmux
+%%
+sed -i 's#/usr/share/a.png#/usr/share/b.png#' docs/x.md
+%%
+git merge -m "Merge: apt install notes" topic; gh pr create --title "Docs: apt install" --body "run sudo apt install x"
+%%
+dnf search tmux; rpm -qi tmux; rpm -q --list tmux; pacman -Ss tmux; pacman -Qi tmux; pacman -Si tmux
+%%
+docker run --rm fedora dnf install -y tmux
+%%
+curl -fsSLo /tmp/x.tar.gz https://example.com/x.tar.gz; tar -xzf /tmp/x.tar.gz -C /tmp/x; tar -czf /tmp/c.tgz -C ~/.config app
+%%
+git clone https://example.com/x ~/code/x; git clone ~/.local/share/x /tmp/x
+%%
+export HOME=/tmp/trial/home; mkdir -p $HOME/.config/app ~/.local/bin
+%%
+CASES
+cases deny <<'CASES'
+install -Dm755 x ~/.local/bin/x
+%%
+/bin/rm ~/.config/app/x.json
+%%
+t=~/.local/bin/accounts; [ -e "$t" ] || ln -s ~/code/x/bin/accounts "$t"
+%%
+f=~/.config/app/x.json; printf '{}\n' > $f
+%%
+f=~/.config/app/x.json; printf '{}\n' > $f; cat > notes.md <<'E'
+text
+E
+%%
+for s in a b; do t=~/.claude/skills/$s; ln -s "$PWD/skills/$s" "$t"; done
+%%
+printf 'x\n' > "$HOME/.config/app/x"
+%%
+cp -t ~/.config/app x y
+%%
+cp x ~/.config/app/x -v
+%%
+install -d ~/.config/app ~/.local/share/app
+%%
+cd ~/.config/app && cp ~/.config/other/x .
+%%
+rsync --remove-source-files ~/.config/app/x /tmp/
+%%
+mv ~/.config/app/x /tmp/
+%%
+git clone -q https://example.com/x.nvim ~/.local/share/x.nvim && echo ok
+%%
+D=~/.local/share/x.nvim; git clone -q https://example.com/x.nvim "$D" && git -C "$D" checkout -q 1234
+%%
+curl -fsSL -o ~/.local/bin/x https://example.com/x
+%%
+tar -xzf x.tar.gz -C ~/.local/opt
+%%
+sudo dnf install -y tmux
+%%
+dnf -y remove tmux
+%%
+sudo rpm -Uvh x.rpm
+%%
+sudo pacman -S --needed tmux
+%%
+sudo pacman -Syu --noconfirm
+%%
+yay -S x
+%%
+sudo zypper in tmux
+%%
+bash -c 'useradd x'
+%%
+sudo -n ufw allow 22
+%%
+bash ~/records/2026/2026-11-20/08-reader/up.sh
+%%
+cd ~/records/2026 && ./2026-11-20/08-reader/down.sh
+%%
+echo "apt install tmux" | sh
+%%
+echo "x $(cp a ~/.config/app/x)"
+%%
+cp "$(rm ~/.config/app/x; echo a)" /tmp/
+%%
+export HOME=/tmp/trial/home; sudo apt install tmux
+%%
+CASES
+# Programs run through another one, and the other ways to write the same change.
+cases deny <<'CASES'
+pkexec useradd x
+%%
+doas pacman -S tmux
+%%
+su -c 'useradd x'
+%%
+su - root -c "dnf install tmux"
+%%
+env LANG=C kwriteconfig6 --file kwinrc --key a b
+%%
+nice -n5 ufw allow 22
+%%
+sudo -u root ufw enable
+%%
+sudo env X=1 dnf install tmux
+%%
+if true; then kwriteconfig6 --file x --key a b; fi
+%%
+yes | pacman -S tmux
+%%
+printf 'b\n' | xargs sudo pacman -S
+%%
+eval "kwriteconfig6 --file x --key a b"
+%%
+sed -i 's/a/b/' ~/.config/app/x
+%%
+sed -i -e 's/a/b/' ~/.config/app/x
+%%
+sed -i ~/.config/app/x -e 's/a/b/'
+%%
+sed --in-place=.bak 's/a/b/' ~/.bashrc
+%%
+sed -n p x; sed -i /foo/d ~/.config/app/x
+%%
+echo x > ~/.config/app/x
+%%
+echo "cp a ~/.config/x" > /tmp/s.sh; bash /tmp/s.sh
+%%
+cd ~/.config/app; cp /tmp/x ./x ~/.config/app/
+%%
+cd /tmp && cp x ~/.config/app/
+%%
+sh -c "cp a ~/.config/x"
+%%
+find . -name x -exec cp {} ~/.config/app/ \;
+%%
+ls | xargs -I{} cp {} ~/.config/app/
+%%
+{ cp a ~/.config/x; }
+%%
+sudo cp a /etc/x
+%%
+cp a ~/.config/x 2>/dev/null
+%%
+ln -s a ~/.config/x # note
+%%
+CASES
+cases allow <<'CASES'
+command -v useradd dnf pacman
+%%
+env | grep passwd; which ufw
+%%
+CASES
+# Every rule at every place where a command can stand.
+check 'python3 -I "$ROOT/tests/guard_table.py"'
+check 'python3 -I "$ROOT/tests/guard_regressions.py"'                         # what version 0.1 stopped is still stopped
+# The refusal says that nothing was run, what matched, and what to do when it is only text.
+out="$(printf '{"tool_name":"Bash","tool_input":{"command":"cp a ~/.config/x"},"cwd":"/tmp"}' | python3 -I "$GUARD")"
+check 'grep -qF "What matched: \`cp a ~/.config\`" <<<"$out"'
+check 'grep -qF "git commit -F <file>" <<<"$out"'
+check 'grep -qF "Nothing was run and nothing was changed" <<<"$out"'
+check 'grep -qF "$ROOT/sysaudit" <<<"$out"'
+check '! grep -qF "also calls sysaudit" <<<"$out"'
+out="$(printf '{"tool_name":"Bash","tool_input":{"command":"d=$(~/x/sysaudit new a); cp a ~/.config/x; ~/x/sysaudit apply a"},"cwd":"/tmp"}' | python3 -I "$GUARD")"
+check 'grep -qF "also calls sysaudit" <<<"$out"'
+
+# --- two sets: system changes and dev changes (dev/) ---------------------------------------------
+# A step whose up.sh writes $OUT/<name> and whose down.sh removes it; --dev puts it below dev/.
+mkstep() { # name [--dev] -> its folder
+  local d; d="$(sa new ${2:-} "$1")"
+  sed -i "s/^title=\"\"/title=\"step $1\"/" "$d/step.conf"
+  printf 'touch "$OUT/%s"\n' "$1" >> "$d/up.sh"; printf 'rm -f "$OUT/%s"\n' "$1" >> "$d/down.sh"
+  echo "$d"
+}
+# s1 (system, 0001), d1 (dev, 0002), s2 (system, 0003), d2 (dev, 0004); applied in that order unless
+# a second argument says no.
+fresh_sets() { # name [noapply]
+  CUR="$1"
+  export SYSAUDIT_DIR="$TMP/$1/data" OUT="$TMP/$1/out"
+  mkdir -p "$OUT"; sa init "$SYSAUDIT_DIR" >/dev/null
+  S1="$(mkstep s1)" D1="$(mkstep d1 --dev)" S2="$(mkstep s2)" D2="$(mkstep d2 --dev)"
+  [ -n "${2:-}" ] || for i in 1 2 3 4; do sa apply $i >/dev/null; done
+}
+conf_set() { sed -i "s|^$2=.*|$2=\"$3\"|" "$1/step.conf"; }   # folder key value
+markers() { local n; for n in s1 d1 s2 d2; do [ -e "$OUT/$n" ] && printf '%s ' $n; done; }
+
+# 12, 14: folders, shared numbering, ids without a set
+fresh_sets sets-new noapply
+check_eq "$D1" "$SYSAUDIT_DIR/dev/$MONTH/0002-d1" "dev step below dev/"
+check_eq "$S2" "$SYSAUDIT_DIR/$MONTH/0003-s2" "system step numbered after a dev one"
+check_eq "$(sa show 2 | head -1)" "== 0002-d1: step d1" "a dev id resolves like any other"
+check 'sa show 2 | grep -q "^set:        dev"'
+check 'awk -F"\t" "\$3==\"0002-d1\" && \$4==\"new\"" "$SYSAUDIT_DIR/journal.tsv" | grep -q "(dev)"'
+conf_set "$D2" requires 0003
+check '{ sa apply 4 2>&1 || true; } | grep -q "requires 0003-s2, which is not applied"'
+# 13: two new at once, one of them dev: two numbers
+( sa new p >/dev/null & sa new --dev q >/dev/null & wait )
+check_eq "$(sa status --all | awk '$1 ~ /^000[56]/ {print substr($1, 1, 4)}' | sort | tr '\n' ' ')" "0005 0006 " "parallel new: two numbers"
+check '{ sa new --dev 2>&1 || true; } | grep -q usage'
+
+# 1, 2: undo within the set
+fresh_sets sets-undo
+out="$(sa undo 3 2>&1)"
+check 'printf "%s\n" "$out" | grep -q "0003-s2: reverted"'
+check 'printf "%s\n" "$out" | grep -q "1 dev changesets were applied after it; none builds on it"'
+check_eq "$(markers)" "s1 d1 d2 " "undo s2 kept the dev steps"
+sa apply 3 >/dev/null
+check '{ sa undo 1 2>&1 || true; } | grep -q "0001-s1 is not the newest applied system changeset: 1 applied after it, the newest 0003"'
+check '{ sa undo 2 2>&1 || true; } | grep -q "0002-d1 is not the newest applied dev changeset"'
+check 'sa undo 4 >/dev/null && sa undo 2 >/dev/null'           # dev newest first, system untouched
+check_eq "$(markers)" "s1 s2 " "dev steps undone, system kept"
+
+# 3, 5: the other set builds on it (requires=, supersedes=)
+for key in requires supersedes; do
+  fresh_sets "sets-$key" noapply
+  conf_set "$D2" "$key" 0003
+  for i in 1 2 3 4; do sa apply $i >/dev/null; done
+  out="$(sa undo 3 2>&1)"
+  check 'printf "%s\n" "$out" | grep -q "0004-d2 (dev) is applied and requires 0003-s2: undo 0004-d2 first"'
+  check_eq "$(markers)" "s1 d1 s2 d2 " "$key: nothing undone"
+  check 'sa status | grep -A1 "^(held by dev changes" | grep -q "^  0003-s2 .*<- 0004-d2)"'
+  check 'sa show 3 | grep -q "needed by:  0004 (dev, applied)" || [ "$key" = supersedes ]'
+done
+check 'sa status | grep "^0003-s2" | grep -q "superseded.* -> 0004 (dev)"'
+check 'sa show 3 | grep -q "superseded by: 0004-d2 (dev)"'
+
+# 4: a system step that requires a dev one
+fresh_sets sets-sysreq noapply
+conf_set "$S2" requires 0002
+for i in 1 2 3 4; do sa apply $i >/dev/null; done
+sa undo 4 >/dev/null
+check '{ sa undo 2 2>&1 || true; } | grep -q "0003-s2 (system) is applied and requires 0002-d1"'
+check '[ -e "$OUT/d1" ]'
+
+# 6, 7: the same file in touches= of both sets
+fresh_sets sets-overlap noapply
+conf_set "$S2" touches "$HOME/.config/x.conf"
+conf_set "$D2" touches "~/.config/x.conf (its key)"
+for i in 1 2 3 4; do sa apply $i >/dev/null; done
+out="$(sa undo 3 2>&1)"
+check 'printf "%s\n" "$out" | grep -q "0003-s2: dev changesets applied after it hold it in place"'
+check 'printf "%s\n" "$out" | grep -q "0004-d2   changes the same files: ~/.config/x.conf"'
+check 'printf "%s\n" "$out" | grep -q "sysaudit revert 0003"'
+check '[ -e "$OUT/s2" ]'
+check '{ sa revert 3 "t" 2>&1 || true; } | grep -q "changesets applied after it change the same files"'
+check 'sa revert 3 "t" --overlap-ok | grep -q "0005-revert-s2: applied"'
+check '[ -d "$SYSAUDIT_DIR/$MONTH/0005-revert-s2" ]'             # a revert stays in its step's set
+check_eq "$(markers)" "s1 d1 d2 " "revert took back s2 only"
+# 8: amend under an overlapping later dev step
+sa undo 5 >/dev/null
+check '{ sa amend 3 "x" 2>&1 || true; } | grep -q "build on it or change the same files"'
+check_eq "$(awk -F'\t' '$4=="amend"' "$SYSAUDIT_DIR/journal.tsv" | wc -l)" "0" "refused amend not journaled"
+fresh_sets sets-amend
+check 'sa amend 3 "x" | grep -q "open for editing"'             # newest system step, no overlap
+
+# 9, 10: rewind within the set, checked before anything runs
+fresh_sets sets-rewind noapply
+conf_set "$D2" requires 0003
+for i in 1 2 3 4; do sa apply $i >/dev/null; done
+out="$(sa rewind 1 --yes 2>&1)"
+check 'printf "%s\n" "$out" | grep -q "Nothing was undone"'
+check 'printf "%s\n" "$out" | grep -q "0004-d2   builds on it (0003-s2)"'
+check_eq "$(markers)" "s1 d1 s2 d2 " "refused rewind changed nothing"
+fresh_sets sets-rewind2
+out="$(sa rewind 1 --yes 2>&1)"
+check 'printf "%s\n" "$out" | grep -q "these system changesets will be undone"'
+check_eq "$(markers)" "s1 d1 d2 " "rewind undid the system step only"
+
+# 11: a dev step that requires it is being applied right now
+fresh_sets sets-busy noapply
+conf_set "$D2" requires 0003
+for i in 1 2 3; do sa apply $i >/dev/null; done
+lf="$XDG_RUNTIME_DIR/sysaudit-step-$(printf %s "$(realpath -m "$SYSAUDIT_DIR")/0004-d2" | sha256sum | cut -c1-12).lock"
+flock "$lf" sleep 3 & sleep 0.3
+check '{ sa undo 3 2>&1 || true; } | grep -q "0004-d2 requires 0003-s2 and is being applied right now"'
+wait
+
+# 15: replay keeps one order across the sets
+fresh_sets sets-replay noapply
+conf_set "$D2" requires 0003
+for i in 1 2 3 4; do sa apply $i >/dev/null; done
+awk -F'\t' -v OFS='\t' 'NR>1 {$2="old-host"} {print}' "$SYSAUDIT_DIR/journal.tsv" > "$TMP/j" && cat "$TMP/j" > "$SYSAUDIT_DIR/journal.tsv"
+rm -f "$OUT"/*
+check 'sa replay | grep -q "replay: done"'
+check_eq "$(awk -F'\t' -v h="$(hostname)" '$2==h && $4=="up" {print $3}' "$SYSAUDIT_DIR/journal.tsv" | tr '\n' ' ')" \
+  "0001-s1 0002-d1 0003-s2 0004-d2 " "replay order across sets"
+
+# 16-18: refile
+fresh_sets sets-refile
+check 'sa refile 2 system "a system change after all" | grep -q "refile: 1 changesets moved"'
+check '[ -d "$SYSAUDIT_DIR/$MONTH/0002-d1" ] && [ ! -e "$D1" ]'
+check_eq "$(sa status | awk '$1=="0002-d1" {print $2, $5}')" "applied ok" "refiled: same state, hash ok"
+check_eq "$(awk -F'\t' '$3=="0002-d1" && $4=="refile" {print $9}' "$SYSAUDIT_DIR/journal.tsv")" "to system: a system change after all" "refile row"
+check_eq "$(git -C "$SYSAUDIT_DIR" status --porcelain)" "" "refile committed"
+check '{ sa refile 2 dev 2>&1 || true; } | grep -q usage'           # no why
+echo "an edit" >> "$SYSAUDIT_DIR/$MONTH/0002-d1/README.md"              # someone's uncommitted edit
+check '{ sa refile 2 dev "x" 2>&1 || true; } | grep -q "0002-d1: uncommitted changes in its folder"'
+git -C "$SYSAUDIT_DIR" checkout -q -- "$MONTH/0002-d1/README.md"
+check 'sa refile 2 dev "back" >/dev/null && [ -d "$D1" ]'
+check 'sa refile 2 dev "again" | grep -q "nothing to move"'
+sa amend 4 "x" >/dev/null
+check '{ sa refile 4 system "x" 2>&1 || true; } | grep -q "0004-d2: open (amended"'
+sa seal 4 >/dev/null
+CLAUDE_CODE_SESSION_ID=other sa new e >/dev/null                    # 0005-e: another session's draft
+check '{ CLAUDE_CODE_SESSION_ID=me sa refile 5 dev "x" 2>&1 || true; } | grep -q "a draft of another Claude session: sysaudit adopt 0005"'
+check 'CLAUDE_CODE_SESSION_ID=other sa refile 5 dev "mine" | grep -q "0005-e -> dev"'
+check 'sa refile 5 system "the user may" >/dev/null'
+# A filled-in draft (its files not committed yet, one of them new) moves with its contents.
+d5="$(sa path 5)"; echo 'touch "$OUT/e"' >> "$d5/up.sh"; echo "unit" > "$d5/e.service"
+check 'sa refile 5 dev "draft" | grep -q "0005-e -> dev"'
+check '[ -f "$SYSAUDIT_DIR/dev/$MONTH/0005-e/e.service" ] && grep -q "OUT/e" "$SYSAUDIT_DIR/dev/$MONTH/0005-e/up.sh"'
+check_eq "$(git -C "$SYSAUDIT_DIR" status --porcelain)" "" "draft moved and committed"
+sa refile 5 system "back" >/dev/null
+# A script reaching another step's folder by a relative path: both move, or neither.
+printf 'cat ../0001-s1/README.md >/dev/null\n' >> "$S2/up.sh"
+git -C "$SYSAUDIT_DIR" commit -qam "test: up.sh reads a neighbour's folder"
+check '{ sa refile 3 dev "x" 2>&1 || true; } | grep -q "0003-s2 (dev) reaches 0001-s1 (system) by a relative path"'
+check '{ sa refile 1 dev "x" 2>&1 || true; } | grep -q "nothing moved"'
+printf '0001-s1\tdev\n0003-s2\tdev\n' > "$TMP/list"
+check 'sa refile --from "$TMP/list" --dry-run | grep -q "2 to move, all checks passed"'
+check '[ -d "$S2" ]'                                                # dry run moved nothing
+check 'sa refile --from "$TMP/list" "both" | grep -q "2 changesets moved"'
+check '[ -d "$SYSAUDIT_DIR/dev/$MONTH/0003-s2" ]'
+printf 'cat "$SYSAUDIT_DATA/dev/%s/0003-s2/README.md"\n' "$MONTH" >> "$D2/up.sh"
+check '{ sa refile 3 system "x" 2>&1 || true; } | grep -q "names the folder of 0003-s2 through \$SYSAUDIT_DATA"'
+
+# 20: a dev step that needs root is a system change; paths outside home draw a warning
+fresh_sets sets-checks noapply
+conf_set "$D1" sudo yes
+check '{ sa apply 2 2>&1 || true; } | grep -q "is a dev changeset but needs root"'
+conf_set "$D1" sudo no; conf_set "$D1" touches "/etc/x.conf ~/y"
+check 'sa apply 2 2>&1 | grep -q "touches= names paths outside your home folder: /etc/x.conf"'
+
+# 21-24: what the listings show
+fresh_sets sets-views
+check_eq "$(sa status | awk '$1 ~ /^000/ {print $1}' | tr '\n' ' ')" "0001-s1 0003-s2 " "status: system only"
+check 'sa status | grep -q "2 dev changesets not shown; sysaudit status --dev, or --all"'
+check_eq "$(sa status --dev | awk '$1 ~ /^000/ {print $1}' | tr '\n' ' ')" "0002-d1 0004-d2 " "status --dev"
+check_eq "$(sa status --all | awk '$1 ~ /^000/ {print $1 "/" $2}' | tr '\n' ' ')" "0001-s1/system 0002-d1/dev 0003-s2/system 0004-d2/dev " "status --all"
+check_eq "$(sa history | awk 'NR>1 && $2 ~ /^000/ {print $2}' | tr '\n' ' ')" "0003-s2 0001-s1 " "history: system only"
+check_eq "$(sa history 1 --dev | awk 'NR>1 && $2 ~ /^000/ {print $2}')" "0004-d2" "history n --dev"
+check '! sa recent | grep -q "0002-d1"'
+check 'sa recent 2 --all | grep -q "0002-d1"'
+check 'sa find d1 | grep -q "applied/dev"'
+check '! grep -q "0002-d1" "$SYSAUDIT_DIR/CHANGELOG.md" && grep -q "0003-s2" "$SYSAUDIT_DIR/CHANGELOG.md"'
+check '{ sa status --nope 2>&1 || true; } | grep -q usage'
+fresh plain                                                          # no dev/: listings as before
+check '! sa status | grep -q dev'
+check '! sa show 1 | grep -q "^set:"'
+
+# Daily ids (ids=daily): both sets share the day's count; short ids, refile and the guard
+fresh_sets sets-daily noapply
+echo "ids=daily" >> "$SYSAUDIT_DIR/sysaudit.conf"
+dx="$(mkstep x 2>/dev/null)" dy="$(mkstep y --dev 2>/dev/null)"
+check_eq "$dx" "$SYSAUDIT_DIR/$MONTH/01-x" "daily system step"
+check_eq "$dy" "$SYSAUDIT_DIR/dev/$MONTH/02-y" "daily dev step continues the day's count"
+check_eq "$(sa show "$MD/2" | head -1)" "== $TODAY/02-y: step y" "daily dev id resolves"
+sa apply "$MD/1" >/dev/null; sa apply "$MD/2" >/dev/null
+check 'sa undo "$MD/1" | grep -q "$TODAY/01-x: reverted"'        # newest system step, dev one later
+sa apply "$MD/1" >/dev/null
+guard deny  Edit "{\"file_path\":$(j "$dy/up.sh")}"
+dz="$(sa new --dev z 2>/dev/null)"
+guard allow Edit "{\"file_path\":$(j "$dz/up.sh")}"
+check 'sa refile "$MD/2" system "daily" | grep -q "1 changesets moved"'
+check '[ -d "$SYSAUDIT_DIR/$MONTH/02-y" ] && [ ! -e "$dy" ]'
+check_eq "$(sa status | awk -v t="$TODAY/02-y" '$1==t {print $2, $5}')" "applied ok" "daily refile: same state, hash ok"
+guard deny  Edit "{\"file_path\":$(j "$SYSAUDIT_DIR/$MONTH/02-y/up.sh")}"
+
+# 19, 25-29: the guard
+fresh_sets sets-guard
+own="$(sa new --dev own)"
+CLAUDE_CODE_SESSION_ID=other sa new --dev theirs >/dev/null         # 0006: another session's dev draft
+theirs="$SYSAUDIT_DIR/dev/$MONTH/0006-theirs"
+guard deny  Edit "{\"file_path\":$(j "$D1/up.sh")}"
+guard allow Edit "{\"file_path\":$(j "$D1/README.md")}"
+guard allow Edit "{\"file_path\":$(j "$own/up.sh")}"
+guard deny  Edit "{\"file_path\":$(j "$theirs/up.sh")}"
+guard allow Edit "{\"file_path\":$(j "$theirs/up.sh")}" other
+guard deny  Bash "{\"command\":$(j "rm -rf $SYSAUDIT_DIR/dev")}"
+guard deny  Bash "{\"command\":$(j "rm -rf $SYSAUDIT_DIR/dev/${MONTH%/*}")}"
+guard deny  Bash "{\"command\":$(j "echo x >> $D1/down.sh")}"
+guard deny  Bash "{\"command\":$(j "bash $D1/up.sh")}"
+guard allow Bash "{\"command\":$(j "sysaudit refile 2 system \"why\"")}"
+guard allow Bash "{\"command\":$(j "sysaudit new --dev x")}"
+guard deny  Bash "{\"command\":$(j "sysaudit refile 6 system \"why\"")}"
+guard allow Bash "{\"command\":$(j "sysaudit refile 6 system \"why\"")}" other
+# A refile row after an amend: the step stays open for the guard as for sysaudit.
+sa amend 4 "x" >/dev/null
+printf '%s\t%s\t0004-d2\trefile\tok\tuser\t-\t-\tto dev: test\t%s\t\n' "$(date +%F_%T)" "$(hostname)" "$PWD" >> "$SYSAUDIT_DIR/journal.tsv"
+guard allow Edit "{\"file_path\":$(j "$D2/up.sh")}"
+check_eq "$(sa status --dev | awk '$1=="0004-d2" {print $5}')" "open" "refile row: still open"
 
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" = 0 ]

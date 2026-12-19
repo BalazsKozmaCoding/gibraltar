@@ -127,8 +127,28 @@ created from an OpenCode session are recorded as the user's (the session is not 
 ## What the guard stops
 
 The guard (`claude/guard.py`) denies commands and file edits that change the system outside a
-changeset: `apt`, `systemctl enable`, desktop settings, writes to `~/.config`, `/etc` and the settings
-of coding agents, and so on. The message tells the agent what to do instead.
+changeset: packages (`apt`, `dnf`, `rpm`, `pacman`, `zypper`, `snap`, `flatpak`), `systemctl enable`, desktop
+settings, writes to `~/.config`, `~/.local`, `/etc` and the settings of coding agents, and so on. A path kept in a
+variable counts too (`t=~/.local/bin/x; ln -s y "$t"`). The message says that nothing was run, why, and
+what to do instead.
+
+**Reading is not a change.** What `cp`, `ln`, `install` and `rsync` only read may be anywhere
+(`cp ~/.config/x /tmp`), unless the copy lands on a protected file (`cp /etc/skel/.bashrc ~/`). A changeset's `up.sh`
+may be shown, searched or checked with `bash -n`, and a program's name looked up (`command -v useradd`).
+
+**Text in a command is not a command.** A here-document that only goes to a file, the message of a
+`git commit`, `merge` or `tag`, what `grep` searches for, what `echo` prints on the screen, the script of
+`sed -i` and a sentence given to `gh` or `claude` may name any command or path: an agent can write a
+document, or a draft's `up.sh`, that says `apt install`. The text is still judged when something may run it:
+
+- a shell gets it (`bash <<E`, `cat <<E | sh`, `bash -c "$(cat <<E …)"`), or it is Python or Node code
+  that starts programs;
+- the same command writes it to a file and then runs that file or a copy of it, also through `make`, `npm run`,
+  `run-parts`, `xargs sh`, `find -exec` or a git hook;
+- it goes through a pipe or a variable to something that may run it (`grep … | sh`, `eval "$x"`);
+- it is in a `$(...)` that the shell runs.
+
+When the guard can't follow the command, it judges all of it. A refusal says what matched.
 
 **Devices** driven from the machine count too. These `adb` commands are denied outside a changeset:
 `install`, `uninstall`, `push`, `reboot`; `shell pm install/uninstall/grant/revoke/clear …`,
@@ -142,6 +162,15 @@ pass. A device changeset's `up.sh` runs the adb command, its `down.sh` undoes it
 changeset, or rewrite the data folder's git history (`reset --hard`, `commit --amend`, `rebase`,
 `push --force` …) is denied and told what to do instead.
 
+**Saved conversations** (Claude Code) are protected: the `.jsonl` files under `projects/` in `~/.claude`,
+in every `~/.claude-*` profile and in `$CLAUDE_CONFIG_DIR`, subagents' too. Denied: editing one with the
+file tools; deleting, moving, overwriting or changing one in the shell (`rm`, `mv`, `>`, `tee`, `sed -i`,
+`truncate`, `touch`, `gzip`, `find -delete`, `rsync --delete`, `claude purge` …); removing or moving a folder that holds
+them, up to the profile folder itself. The check follows `cd`, simple variables, `for` loops, `xargs`,
+`bash -c` and here-documents that a shell may run (`bash <<E`, `cat <<E | bash`, a script run in the
+same command). Reading, copying a conversation to a place where there is none yet, and everything in a
+project's `memory/` folder pass. Scripts run by name (`python3 tool.py`) pass, whatever they do.
+
 **What it does not protect against.** It is a guard rail against mistakes, not a security
 boundary. The agent runs as your Unix user and could still change files by a route the guard does
 not recognize (a Python one-liner, a script file). What remains is tamper evidence: `status` flags
@@ -149,9 +178,31 @@ a changeset whose files changed after it was applied (CHECK `CHANGED`), and git 
 change to the journal. Rewriting that history is the remaining way to hide something; a remote
 you push to keeps a copy the agent can't rewrite unnoticed.
 
-Known limits: a command that only reads a system file with `cp` is blocked too; adb is recognized
-by name or path at the start of a command, not through a variable (`"$ADB" install`); changes made
-through tools other than Bash and the file tools are not seen.
+Not caught for conversations: a script or inline Python/Node code that deletes or rewrites one; a path the
+guard can't work out from the command text (most `$(...)`, `${X:-default}`); commands it doesn't list; a
+changeset's own `up.sh`; Claude Code's own cleanup of old conversations (`cleanupPeriodDays`); `doas rm` and
+`ionice … rm`; an `rm` inside `echo "$(…)"`, or one that `echo … | tee` writes into a script that the same command runs. An agent
+can't delete a throwaway conversation it made itself either: ask the user.
+
+Known limits. Stopped although nothing would change here: text with such a command inside Python or Node
+code that also starts programs; a command that goes to another machine or a container (`ssh host "apt install x"`);
+a file command with such a path in its text; a program like `useradd`, or an `up.sh`, named to a shell function or
+in a loop that does not run it; a search or a reason given to `sysaudit` that names one, when the call is joined with
+other commands (`;`, `&`, `|`) or names `sysaudit` through a variable. Not stopped although something would: a script written in one command and
+run in the next; an installer that a command fetches and runs (`curl ... | sh`) or that is run by name; `pip install`;
+adb through a variable (`"$ADB" install`); a file copied into the home folder when only the folder is named
+(`cp dotfiles/.bashrc ~/`); a change after `cd` into a settings folder (`cd ~/.config && rm foo`); some spellings of the
+home folder in a variable (`d=$HOME; rm -rf $d/.config/foo`); a long option before a `dnf` or `pacman` change
+(`sudo --user root dnf install x`); Python that starts a program from a list (`subprocess.run(['apt','install','x'])`);
+a path the guard can't work out from the text; changes made through tools other
+than Bash and the file tools. After `export HOME=<folder>` in a command, `~` and `$HOME` are taken for that folder, when it is certain that the rest of the
+command runs with it (not in `( )`, an `if` or a function, and set only once).
+
+**Linked settings files are not protected at their target.** When `settings.json`, `CLAUDE.md` or `AGENTS.md` is a
+link (into a dotfiles repository, say), an agent that edits the file it points to changes the live settings, the guard's
+own hook included, and the guard does not stop it: that file is a file of a repository to it. The same holds for Write and
+Edit on the link itself, which the guard judges by its target. A Bash command that names the path under `~/.claude` or
+`~/.config` is stopped. If this matters to you, look at the diff of your dotfiles before you commit.
 
 `SYSAUDIT_GUARD=off` in a session's environment turns the guard off for that session.
 
@@ -159,7 +210,8 @@ through tools other than Bash and the file tools are not seen.
 
 Several agent sessions (and you, in a terminal) can use sysaudit at the same time.
 
-- **Scripts run in parallel.** A short machine-wide lock (`$XDG_RUNTIME_DIR/sysaudit.lock`) covers
+- **Scripts run in parallel.** A short machine-wide lock (`$XDG_RUNTIME_DIR/sysaudit.lock`; without
+  that folder, in `/tmp/sysaudit-<user id>/`) covers
   only the bookkeeping before and after a script. `up.sh` and `down.sh` run outside it, so a long
   install does not hold up another session. `new` takes the lock too, so two sessions never get
   the same number.
@@ -179,11 +231,38 @@ Several agent sessions (and you, in a terminal) can use sysaudit at the same tim
 
 ## What the install changes
 
+If a `<!-- sysaudit:begin -->` line in one of these instruction files has lost its `<!-- sysaudit:end -->` line, `rules`
+and `guard` `install` and `uninstall` change nothing and end with exit code 1: taking the block out would delete your own
+text below it. The message names the file and the missing line; put the line back where the block ends (or delete the
+begin line and the old block yourself) and run the command again. `sysaudit rules status` and `guard status` say
+`broken`.
+
 On the machine: a marked block in `~/.config/agents/AGENTS.md` (rules); for Claude Code, one hook
 entry in `~/.claude/settings.json` and a marked block in `~/.claude/CLAUDE.md` that imports the
 rules; with the skills, two links in `~/.claude/skills`, and for OpenCode two command files in
 `~/.config/opencode/commands`. With a second Claude Code profile, the
 same in its config folder.
+
+The hook entry, added to the list `hooks.PreToolUse` in `settings.json`, with the full path of the tool's folder; the rest of
+the file stays:
+
+```json
+{
+  "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
+  "hooks": [
+    {"type": "command", "command": "python3 -I /home/you/code/gibraltar/claude/guard.py", "timeout": 10}
+  ]
+}
+```
+
+The block at the end of `CLAUDE.md`; the block in `AGENTS.md` has the same two markers around the text of
+[`rules/sysaudit.md`](../rules/sysaudit.md):
+
+```text
+<!-- sysaudit:begin -->
+@/home/you/.config/agents/AGENTS.md
+<!-- sysaudit:end -->
+```
 
 These are changes to the machine, so make each a changeset: for example an `up.sh` that runs
 `sysaudit skills install` and a `down.sh` that runs `sysaudit skills uninstall`.

@@ -7,9 +7,25 @@ Only the top of the stack changes, so the history always keeps the order things 
 "Newest" and "after" below mean the order the changesets were applied in on this machine. With several
 sessions at work, that can differ from their numbers.
 
+## Two stacks: system and dev
+
+System changes and dev changes ([Two sets](changesets.md#two-sets-system-and-dev)) are two stacks.
+Undo, amend and rewind act within the set of the changeset, so a stream of versions of your own tools
+never stands between you and a system change.
+
+The sets still meet. A changeset is held in place by a later changeset of the other set that:
+
+- builds on it (`requires=`, `supersedes=` or `reverts=` naming it), or
+- names the same file or folder in `touches=`.
+
+Undo, amend and rewind then refuse and name it; undo it first, or take the held changeset back with a
+revert changeset. `status` lists the system changes held by dev changes on its last line, and
+`show <id>` says what needs a changeset ("needed by"). Without a `dev/` folder there is one stack,
+as before.
+
 ## Undo
 
-`sysaudit undo <id>` takes back the newest applied changeset: it runs the changeset's `down.sh` and adds a
+`sysaudit undo <id>` takes back the newest applied changeset of its set: it runs the changeset's `down.sh` and adds a
 journal entry. Nothing is deleted.
 
 An older changeset is refused. Undoing it in place would put it back in the middle of the history, and
@@ -38,8 +54,10 @@ counts as `~/...`), so name the exact files there.
 
 ## Rewind
 
-`sysaudit rewind <id>` undoes, newest first, every changeset applied after `<id>`. The machine is then
-as it was right after `<id>`. It lists the changesets and asks first.
+`sysaudit rewind <id>` undoes, newest first, every changeset of `<id>`'s set applied after `<id>`. The
+machine is then as it was right after `<id>`, for that set. It lists the changesets and asks first.
+Before it undoes anything it checks the other set: if a changeset there holds one of them in place,
+nothing is undone.
 
 ![Rewind follows the order the changesets were applied in](img/rewind-order.svg)
 
@@ -49,7 +67,7 @@ An applied changeset records what ran on the machine, so it is not simply edited
 
 - **A draft** (never applied, or only failed applies) can be edited freely. After a failed apply
   or undo the changeset is open again, so the script can be fixed.
-- **The newest applied changeset:** `sysaudit amend <id> "<why>"` records the reason and opens the changeset.
+- **The newest applied changeset of its set:** `sysaudit amend <id> "<why>"` records the reason and opens the changeset.
   Edit it, then `sysaudit apply <id>` runs `up.sh` again and records the new contents.
   `sysaudit seal <id>` records them without running anything, for example after a fix to
   `down.sh` only. An undone changeset can be amended too; applying it again makes it the newest.
@@ -80,4 +98,7 @@ copy off the machine. `sysaudit init --no-git` makes a data folder without git (
 `sysaudit.conf`).
 
 **Replay** applies, on a new machine, every changeset that is in effect, in the order the changesets took
-effect, not their numbers.
+effect, not their numbers: one order for both sets.
+
+**refile entries** record a move between the sets. They are bookkeeping: they do not count as the
+changeset's last action (open, locked).

@@ -1,7 +1,7 @@
 ---
 name: gib
 description: Gibraltar (sysaudit) changesets on this machine. Shows a changeset's up.sh and explains each command and option in it, lists what changed lately and the last changesets across days, finds changesets. Use when the user invokes /gib or /gibraltar, or asks what a sysaudit / gib changeset does or which changesets were made recently.
-argument-hint: "[explain [id] | history [n] | find <words> | recent [days] | status | show [id]]"
+argument-hint: "[explain [id] | history [n] [dev|all] | find <words> | recent [days] [dev|all] | status [dev|all] | show [id]]"
 ---
 
 # /gib
@@ -11,6 +11,11 @@ outside a repo is a numbered changeset in the data folder (`gib where`), filed a
 `YYYY/YYYY-MM-DD/NNNN-name/` (global id: `52`, `0052`, `0052-name`) or, with daily ids,
 `YYYY/YYYY-MM-DD/NN-name/` (id `2026-04-21/1` or `04-21/1`). `0052` is always a global id;
 `52` and `name` alone work when only one changeset matches.
+
+There are two sets: **system** changes, and **dev** changes (installs and versions of the user's own
+tools, filed below `dev/`). `status`, `history` and `recent` show the system changes; the word `dev`
+or `all` in the arguments means `--dev` or `--all` (`/gib recent 7 dev` runs `gib recent 7 --dev`).
+`find` and `show` cover both sets.
 
 This skill only reads and explains. It never runs `apply`, `undo`, `revert`, `rewind`, `mark`, `amend`,
 `adopt` or `seal`; if the user wants one of those, say the command and let them ask for it.
@@ -28,11 +33,11 @@ Run nothing. Reply with one sentence on what gibraltar changesets are and this l
 |---|---|
 | `/gib` | this list |
 | `/gib explain [id]` | a changeset's up.sh, each command and option explained (default: the current changeset) |
-| `/gib recent [days]` | what changed in the last days (default 2) |
+| `/gib recent [days] [dev\|all]` | what changed in the last days (default 2); system changes, or dev, or both |
 | `/gib find <words>` | changesets whose title, why, touches, README or notes mention all the words |
 | `/gib show [id]` | one changeset's settings, files and journal entries |
-| `/gib history [n]` | the last n changesets, newest first, across days (default 10) |
-| `/gib status` | every changeset: applied / reverted / pending, and whether its files still match |
+| `/gib history [n] [dev\|all]` | the last n changesets, newest first, across days (default 10) |
+| `/gib status [dev\|all]` | every changeset: applied / reverted / pending, and whether its files still match |
 
 ## explain [id]
 
@@ -56,7 +61,8 @@ README, journal) the user can open in the changeset's folder, so keep it out of 
 
 ## history [n]
 
-Run `gib history <n>` (default 10) and show its output as a code block. Add one line only if
+Run `gib history <n>` (default 10; add `--dev` or `--all` for `dev` or `all`) and show its output as a
+code block. Add one line only if
 something stands out (a pending or reverted changeset, CHECK not `ok`).
 
 ## find, recent, status, show
